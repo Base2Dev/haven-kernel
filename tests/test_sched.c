@@ -1,0 +1,175 @@
+#include "sched/sched.h"
+#include "haven_types.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+void haven_stub_set_quiet(int quiet);
+unsigned long haven_stub_event_count(void);
+
+static int g_sigchld_pipe[2] = {-1, -1};
+
+static void sigchld_handler(int sig) {
+    (void)sig;
+    int saved_errno = errno;
+    char b = 1;
+    (void)write(g_sigchld_pipe[1], &b, 1);
+    errno = saved_errno;
+}
+
+static int setup_sigchld_pipe(void) {
+    if (pipe(g_sigchld_pipe) != 0) {
+        perror("pipe");
+        return -1;
+    }
+    for (int i = 0; i < 2; i++) {
+        int fl = fcntl(g_sigchld_pipe[i], F_GETFL, 0);
+        fcntl(g_sigchld_pipe[i], F_SETFL, fl | O_NONBLOCK);
+        fcntl(g_sigchld_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = sigchld_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0) {
+        perror("sigaction");
+        return -1;
+    }
+    return 0;
+}
+
+static size_t count_active_jobs(void) {
+    haven_job_info_t jobs[HAVEN_MAX_JOBS];
+    size_t n = sched_get_jobs(jobs, HAVEN_MAX_JOBS);
+    size_t active = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (jobs[i].state != HAVEN_PROC_DONE) {
+            active++;
+        }
+    }
+    return active;
+}
+
+static void drain_sigchld_pipe(void) {
+    char buf[64];
+    while (read(g_sigchld_pipe[0], buf, sizeof(buf)) > 0) {
+    }
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        if (pid <= 0) {
+            break;
+        }
+        sched_on_proc_state_change(pid, status);
+    }
+}
+
+static void run_event_loop_until_done(int timer_fd, bool switch_midrun) {
+    struct pollfd pfds[2];
+    pfds[0].fd = g_sigchld_pipe[0];
+    pfds[0].events = POLLIN;
+    pfds[1].fd = timer_fd;
+    pfds[1].events = POLLIN;
+
+    int ticks = 0;
+    bool switched = false;
+
+    while (count_active_jobs() > 0) {
+        int rc = poll(pfds, 2, 1000);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("poll");
+            break;
+        }
+        if ((pfds[0].revents & POLLIN) != 0) {
+            drain_sigchld_pipe();
+        }
+        if ((pfds[1].revents & POLLIN) != 0) {
+            sched_on_timer_tick();
+            ticks++;
+            if (switch_midrun && !switched && ticks == 3) {
+                char *cmd[] = {"sched", "set", "priority", NULL};
+                assert(sched_cmd_control(3, cmd) == 0);
+                switched = true;
+            }
+        }
+    }
+}
+
+int main(void) {
+    printf("[test_sched] Starting standalone scheduler test...\n");
+    haven_stub_set_quiet(0);
+
+    assert(setup_sigchld_pipe() == 0);
+    int timer_fd = sched_init();
+    assert(timer_fd >= 0);
+
+    /* 1. Test Round Robin + live switch to Priority */
+    char *set_rr[] = {"sched", "set", "rr", "80", NULL};
+    assert(sched_cmd_control(4, set_rr) == 0);
+
+    char *job1[] = {"run", "-p", "5", "./build/cpu_burn", "350", NULL};
+    char *job2[] = {"run", "-p", "1", "./build/cpu_burn", "350", NULL};
+    char *job3[] = {"run", "-p", "3", "./build/cpu_burn", "350", NULL};
+    assert(sched_cmd_run(5, job1) == 0);
+    assert(sched_cmd_run(5, job2) == 0);
+    assert(sched_cmd_run(5, job3) == 0);
+
+    run_event_loop_until_done(timer_fd, true);
+
+    haven_job_info_t done_jobs[HAVEN_MAX_JOBS];
+    size_t n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    assert(n_done == 3);
+    for (size_t i = 0; i < n_done; i++) {
+        assert(done_jobs[i].state == HAVEN_PROC_DONE);
+        assert(done_jobs[i].context_switches >= 1);
+        assert(done_jobs[i].turnaround_ms > 0);
+    }
+
+    char *show_cmd[] = {"sched", "show", NULL};
+    char *stats_cmd[] = {"sched", "stats", NULL};
+    assert(sched_cmd_control(2, show_cmd) == 0);
+    assert(sched_cmd_control(2, stats_cmd) == 0);
+
+    /* 2. Test MLFQ policy with mixed CPU and IO jobs */
+    char *set_mlfq[] = {"sched", "set", "mlfq", "60", NULL};
+    assert(sched_cmd_control(4, set_mlfq) == 0);
+
+    char *job4[] = {"run", "./build/cpu_burn", "250", NULL};
+    char *job5[] = {"run", "./build/io_burn", "3", "25", "20", NULL};
+    assert(sched_cmd_run(3, job4) == 0);
+    assert(sched_cmd_run(6, job5) == 0);
+
+    run_event_loop_until_done(timer_fd, false);
+    assert(sched_cmd_control(2, stats_cmd) == 0);
+
+    /* 3. Verify invalid CLI commands are rejected cleanly */
+    char *bad_rr[] = {"sched", "set", "rr", "999999", NULL};
+    assert(sched_cmd_control(4, bad_rr) != 0);
+    char *bad_run[] = {"run", "-p", "200", "./build/cpu_burn", NULL};
+    assert(sched_cmd_run(4, bad_run) != 0);
+
+    /* Confirm no zombie children remain */
+    assert(waitpid(-1, NULL, WNOHANG) <= 0);
+
+    assert(haven_stub_event_count() > 0);
+    sched_shutdown();
+    close(g_sigchld_pipe[0]);
+    close(g_sigchld_pipe[1]);
+
+    printf("[test_sched] All scheduler checks passed!\n");
+    return 0;
+}
