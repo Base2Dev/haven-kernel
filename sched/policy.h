@@ -16,13 +16,13 @@
 
 typedef struct {
     haven_job_info_t info;
-    bool active;               /* Slot occupied */
-    bool initial_stop_pending; /* Child raised SIGSTOP before execvp; waiting stop ack */
-    bool preempted_by_sched;   /* Expecting SIGCHLD WIFSTOPPED from our own SIGSTOP */
-    uint64_t ready_since_ms;   /* Timestamp when job entered READY queue */
-    uint64_t last_dispatch_ms; /* Timestamp when job last received SIGCONT */
-    int effective_prio;        /* Priority after aging (lower = higher priority) */
-    uint32_t slice_ticks;      /* Base ticks used in current MLFQ time slice */
+    bool active;                  /* Slot occupied */
+    bool initial_stop_pending;    /* Child raised SIGSTOP before execvp; waiting stop ack */
+    uint32_t pending_sched_stops; /* Pending SIGSTOPs sent by scheduler awaiting waitpid */
+    uint64_t ready_since_ms;      /* Timestamp when job entered READY queue */
+    uint64_t last_dispatch_ms;    /* Timestamp when job last received SIGCONT */
+    int effective_prio;           /* Priority after aging (lower = higher priority) */
+    uint32_t slice_ticks;         /* Base ticks used in current MLFQ time slice */
 } sched_job_t;
 
 typedef struct {

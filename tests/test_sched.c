@@ -161,6 +161,58 @@ int main(void) {
     assert(sched_cmd_control(4, bad_rr) != 0);
     char *bad_run[] = {"run", "-p", "200", "./build/cpu_burn", NULL};
     assert(sched_cmd_run(4, bad_run) != 0);
+    char *empty_prio[] = {"run", "-p", "", "./build/cpu_burn", NULL};
+    assert(sched_cmd_run(4, empty_prio) != 0);
+
+    /* 4. Non-preemptive priority must not preempt running low-priority job */
+    char *set_np[] = {"sched", "set", "priority", "--non-preemptive", "--no-aging", NULL};
+    assert(sched_cmd_control(5, set_np) == 0);
+    char *np_low[] = {"run", "-p", "10", "./build/cpu_burn", "120", NULL};
+    char *np_high[] = {"run", "-p", "1", "./build/cpu_burn", "60", NULL};
+    assert(sched_cmd_run(5, np_low) == 0);
+    struct pollfd pfd_sig = {.fd = g_sigchld_pipe[0], .events = POLLIN, .revents = 0};
+    if (poll(&pfd_sig, 1, 40) > 0) {
+        drain_sigchld_pipe();
+    }
+    assert(sched_cmd_run(5, np_high) == 0);
+    run_event_loop_until_done(timer_fd, false);
+
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    assert(n_done >= 7);
+    assert(done_jobs[n_done - 2].priority == 10);
+    assert(done_jobs[n_done - 1].priority == 1);
+    assert(done_jobs[n_done - 2].finish_ms <= done_jobs[n_done - 1].finish_ms);
+
+    /* 5. External SIGTSTP -> STOPPED -> SIGCONT -> DONE */
+    assert(sched_cmd_control(4, set_rr) == 0);
+    char *ext_job[] = {"run", "./build/cpu_burn", "180", NULL};
+    assert(sched_cmd_run(2, ext_job) == 0);
+    for (int i = 0; i < 5; i++) {
+        if (poll(&pfd_sig, 1, 20) > 0) {
+            drain_sigchld_pipe();
+        }
+    }
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    pid_t ext_pid = done_jobs[n_done - 1].pid;
+    assert(kill(-ext_pid, SIGTSTP) == 0);
+    for (int i = 0; i < 5; i++) {
+        if (poll(&pfd_sig, 1, 20) > 0) {
+            drain_sigchld_pipe();
+        }
+    }
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    assert(done_jobs[n_done - 1].state == HAVEN_PROC_STOPPED);
+    assert(kill(-ext_pid, SIGCONT) == 0);
+    run_event_loop_until_done(timer_fd, false);
+
+    /* 6. Burst-spawn 8 concurrent jobs (regression for initial SIGSTOP/WIFSTOPPED race) */
+    for (int k = 0; k < 8; k++) {
+        char pstr[8];
+        snprintf(pstr, sizeof(pstr), "%d", (k % 5) + 1);
+        char *burst[] = {"run", "-p", pstr, "./build/cpu_burn", "80", NULL};
+        assert(sched_cmd_run(5, burst) == 0);
+    }
+    run_event_loop_until_done(timer_fd, false);
 
     /* Confirm no zombie children remain */
     assert(waitpid(-1, NULL, WNOHANG) <= 0);

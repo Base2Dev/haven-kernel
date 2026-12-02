@@ -23,10 +23,10 @@ static bool path_has_prefix_dir(const char *path, const char *prefix) {
 
 bool clean_is_protected_root(const char *real_path) {
     static const char *const protected_roots[] = {
-        "/bin", "/sbin", "/lib", "/lib64", "/usr", "/etc",
-        "/boot", "/dev", "/proc", "/sys", "/var/lib",
+        "/bin",  "/sbin", "/lib",  "/lib64", "/usr",     "/etc",
+        "/boot", "/dev",  "/proc", "/sys",   "/var/lib",
     };
-    if (real_path == NULL) {
+    if (real_path == NULL || strcmp(real_path, "/") == 0) {
         return true;
     }
     for (size_t i = 0; i < sizeof(protected_roots) / sizeof(protected_roots[0]); i++) {
@@ -409,10 +409,9 @@ static void detect_duplicates(clean_ctx_t *ctx) {
                 size_t p = 0;
                 while (p < s2_count) {
                     size_t q = p + 1;
-                    while (q < s2_count &&
-                           memcmp(ctx->entries[stage2_idxs[p]].prefix_hash,
-                                  ctx->entries[stage2_idxs[q]].prefix_hash,
-                                  HAVEN_SHA256_DIGEST_SIZE) == 0) {
+                    while (q < s2_count && memcmp(ctx->entries[stage2_idxs[p]].prefix_hash,
+                                                  ctx->entries[stage2_idxs[q]].prefix_hash,
+                                                  HAVEN_SHA256_DIGEST_SIZE) == 0) {
                         q++;
                     }
 
@@ -449,10 +448,9 @@ static void detect_duplicates(clean_ctx_t *ctx) {
                         size_t r = 0;
                         while (r < s3_count) {
                             size_t s = r + 1;
-                            while (s < s3_count &&
-                                   memcmp(ctx->entries[stage3_idxs[r]].full_hash,
-                                          ctx->entries[stage3_idxs[s]].full_hash,
-                                          HAVEN_SHA256_DIGEST_SIZE) == 0) {
+                            while (s < s3_count && memcmp(ctx->entries[stage3_idxs[r]].full_hash,
+                                                          ctx->entries[stage3_idxs[s]].full_hash,
+                                                          HAVEN_SHA256_DIGEST_SIZE) == 0) {
                                 s++;
                             }
 
@@ -570,11 +568,12 @@ static int compute_score(const clean_entry_t *e) {
     }
 
     const char *p = (e->real_path != NULL) ? e->real_path : e->path;
-    if (strstr(p, "/Downloads/") != NULL || strstr(p, "/tmp/") != NULL || is_in_cache_dir(p)) {
-        score += 5;
-    } else if (strstr(p, "/.ssh/") != NULL || strstr(p, "/.gnupg/") != NULL ||
-               strstr(p, "/.git/") != NULL) {
+    if (strstr(p, "/.ssh/") != NULL || strstr(p, "/.gnupg/") != NULL ||
+        strstr(p, "/.git/") != NULL) {
         score -= 20;
+    } else if (strstr(p, "/Downloads/") != NULL || strstr(p, "/tmp/") != NULL ||
+               is_in_cache_dir(p)) {
+        score += 5;
     }
 
     if (score < 0) {

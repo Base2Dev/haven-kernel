@@ -101,9 +101,8 @@ static bool read_proc_stat(pid_t pid, uint64_t *cpu_ms_out, char *state_out) {
     char st = '?';
     unsigned long long utime = 0;
     unsigned long long stime = 0;
-    int parsed = sscanf(rparen + 2,
-                        "%c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu",
-                        &st, &utime, &stime);
+    int parsed = sscanf(rparen + 2, "%c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &st,
+                        &utime, &stime);
     if (parsed < 1) {
         return false;
     }
@@ -124,18 +123,6 @@ static void refresh_job_cpu(sched_job_t *job) {
     if (read_proc_stat(job->info.pid, &cpu, NULL)) {
         if (cpu >= job->info.cpu_ms) {
             job->info.cpu_ms = cpu;
-        }
-    }
-}
-
-static void confirm_pending_stops(void) {
-    for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
-        sched_job_t *j = &g_sched.jobs[i];
-        if (j->active && j->initial_stop_pending) {
-            char st = '\0';
-            if (read_proc_stat(j->info.pid, NULL, &st) && (st == 'T' || st == 't')) {
-                j->initial_stop_pending = false;
-            }
         }
     }
 }
@@ -189,7 +176,6 @@ static void dispatch_next(uint64_t t_ms) {
         return;
     }
 
-    confirm_pending_stops();
     int next_idx = policy_pop_next(&g_sched.policy, g_sched.jobs);
     if (next_idx < 0) {
         return;
@@ -197,7 +183,8 @@ static void dispatch_next(uint64_t t_ms) {
 
     sched_job_t *job = &g_sched.jobs[next_idx];
     if (job->info.first_response_ms == 0 && job->info.context_switches == 0) {
-        job->info.first_response_ms = t_ms - job->info.arrival_ms;
+        job->info.first_response_ms =
+            (t_ms >= job->info.arrival_ms) ? (t_ms - job->info.arrival_ms) : 0;
     }
     if (t_ms > job->ready_since_ms) {
         job->info.waiting_ms += (t_ms - job->ready_since_ms);
@@ -215,7 +202,11 @@ static void dispatch_next(uint64_t t_ms) {
         /* Process disappeared before dispatch */
         job->info.state = HAVEN_PROC_DONE;
         job->info.finish_ms = t_ms;
+        job->info.turnaround_ms =
+            (t_ms >= job->info.arrival_ms) ? (t_ms - job->info.arrival_ms) : 0;
         g_sched.running_idx = -1;
+        emit_proc_event("exit", job);
+        emit_sched_event("complete", job);
         dispatch_next(t_ms);
         return;
     }
@@ -230,8 +221,9 @@ static void preempt_running(uint64_t t_ms) {
     sched_job_t *job = &g_sched.jobs[g_sched.running_idx];
     refresh_job_cpu(job);
 
-    job->preempted_by_sched = true;
-    (void)send_group_signal(job, SIGSTOP);
+    if (send_group_signal(job, SIGSTOP) == 0) {
+        job->pending_sched_stops++;
+    }
 
     if (g_sched.policy.algo == HAVEN_ALGO_MLFQ) {
         uint32_t allowed = 1U << (unsigned)job->info.mlfq_level;
@@ -311,7 +303,6 @@ void sched_on_timer_tick(void) {
     }
 
     uint64_t t_ms = now_ms();
-    confirm_pending_stops();
 
     if (g_sched.running_idx >= 0) {
         sched_job_t *running = &g_sched.jobs[g_sched.running_idx];
@@ -320,12 +311,22 @@ void sched_on_timer_tick(void) {
     }
 
     if (policy_on_tick(&g_sched.policy, g_sched.jobs, t_ms)) {
-        emit_sched_event("boost", (g_sched.running_idx >= 0) ? &g_sched.jobs[g_sched.running_idx] : NULL);
+        emit_sched_event("boost",
+                         (g_sched.running_idx >= 0) ? &g_sched.jobs[g_sched.running_idx] : NULL);
     }
 
     if (g_sched.running_idx >= 0) {
         if (policy_should_preempt(&g_sched.policy, g_sched.jobs, g_sched.running_idx)) {
             preempt_running(t_ms);
+        } else if (g_sched.policy.algo == HAVEN_ALGO_MLFQ) {
+            sched_job_t *running = &g_sched.jobs[g_sched.running_idx];
+            uint32_t allowed = 1U << (unsigned)running->info.mlfq_level;
+            if (running->slice_ticks >= allowed) {
+                if (running->info.mlfq_level + 1 < HAVEN_MLFQ_LEVELS) {
+                    running->info.mlfq_level++;
+                }
+                running->slice_ticks = 0;
+            }
         }
     }
 
@@ -380,8 +381,8 @@ void sched_on_proc_state_change(pid_t pid, int wait_status) {
             }
             return;
         }
-        if (job->preempted_by_sched) {
-            job->preempted_by_sched = false;
+        if (job->pending_sched_stops > 0) {
+            job->pending_sched_stops--;
             return;
         }
         /* External SIGSTOP/SIGTSTP */
@@ -399,6 +400,9 @@ void sched_on_proc_state_change(pid_t pid, int wait_status) {
 
     if (WIFCONTINUED(wait_status)) {
         if (job->info.state == HAVEN_PROC_STOPPED) {
+            if (g_sched.running_idx >= 0 && send_group_signal(job, SIGSTOP) == 0) {
+                job->pending_sched_stops++;
+            }
             job->info.state = HAVEN_PROC_READY;
             job->ready_since_ms = t_ms;
             policy_enqueue(&g_sched.policy, g_sched.jobs, idx);
@@ -427,7 +431,7 @@ int sched_cmd_run(int argc, char **argv) {
             }
             char *endp = NULL;
             long val = strtol(argv[arg_i + 1], &endp, 10);
-            if (*endp != '\0' || val < 0 || val > 99) {
+            if (argv[arg_i + 1][0] == '\0' || *endp != '\0' || val < 0 || val > 99) {
                 fprintf(stderr, "run: invalid priority '%s' (must be 0..99)\n", argv[arg_i + 1]);
                 return -1;
             }
@@ -494,8 +498,8 @@ int sched_cmd_run(int argc, char **argv) {
 
     const char *base = strrchr(argv[arg_i], '/');
     const char *name = (base != NULL) ? base + 1 : argv[arg_i];
-    snprintf(job->info.name, sizeof(job->info.name), "%.*s",
-             (int)(sizeof(job->info.name) - 1), name);
+    snprintf(job->info.name, sizeof(job->info.name), "%.*s", (int)(sizeof(job->info.name) - 1),
+             name);
 
     policy_enqueue(&g_sched.policy, g_sched.jobs, slot);
     emit_proc_event("spawn", job);
@@ -511,12 +515,11 @@ int sched_cmd_run(int argc, char **argv) {
 }
 
 static void print_sched_show(void) {
-    printf("Algorithm : %s (quantum=%u ms, aging=%s)\n",
-           policy_algo_name(g_sched.policy.algo), g_sched.policy.quantum_ms,
-           g_sched.policy.aging_enabled ? "on" : "off");
+    printf("Algorithm : %s (quantum=%u ms, aging=%s)\n", policy_algo_name(g_sched.policy.algo),
+           g_sched.policy.quantum_ms, g_sched.policy.aging_enabled ? "on" : "off");
     printf("Switches  : %" PRIu64 "\n", g_sched.total_context_switches);
-    printf("%-7s %-16s %-5s %-5s %-8s %-9s %-9s %-8s\n",
-           "PID", "NAME", "PRIO", "MLFQ", "STATE", "CPU(ms)", "WAIT(ms)", "SW");
+    printf("%-7s %-16s %-5s %-5s %-8s %-9s %-9s %-8s\n", "PID", "NAME", "PRIO", "MLFQ", "STATE",
+           "CPU(ms)", "WAIT(ms)", "SW");
 
     uint64_t t_ms = now_ms();
     for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
@@ -612,8 +615,8 @@ int sched_cmd_control(int argc, char **argv) {
                 long val = strtol(argv[3], &endp, 10);
                 if (*endp != '\0' || val < (long)HAVEN_MIN_QUANTUM_MS ||
                     val > (long)HAVEN_MAX_QUANTUM_MS) {
-                    fprintf(stderr, "sched: quantum must be %u..%u ms\n",
-                            HAVEN_MIN_QUANTUM_MS, HAVEN_MAX_QUANTUM_MS);
+                    fprintf(stderr, "sched: quantum must be %u..%u ms\n", HAVEN_MIN_QUANTUM_MS,
+                            HAVEN_MAX_QUANTUM_MS);
                     return -1;
                 }
                 q = (uint32_t)val;
@@ -638,6 +641,11 @@ int sched_cmd_control(int argc, char **argv) {
             g_sched.policy.algo =
                 preempt ? HAVEN_ALGO_PRIORITY_PREEMPT : HAVEN_ALGO_PRIORITY_NONPREEMPT;
             g_sched.policy.aging_enabled = aging;
+            for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+                if (g_sched.jobs[i].active && g_sched.jobs[i].info.state == HAVEN_PROC_READY) {
+                    g_sched.jobs[i].effective_prio = g_sched.jobs[i].info.priority;
+                }
+            }
         } else if (strcmp(argv[2], "mlfq") == 0) {
             uint32_t q = HAVEN_DEFAULT_QUANTUM_MS;
             if (argc >= 4) {
@@ -645,8 +653,8 @@ int sched_cmd_control(int argc, char **argv) {
                 long val = strtol(argv[3], &endp, 10);
                 if (*endp != '\0' || val < (long)HAVEN_MIN_QUANTUM_MS ||
                     val > (long)HAVEN_MAX_QUANTUM_MS) {
-                    fprintf(stderr, "sched: base quantum must be %u..%u ms\n",
-                            HAVEN_MIN_QUANTUM_MS, HAVEN_MAX_QUANTUM_MS);
+                    fprintf(stderr, "sched: base quantum must be %u..%u ms\n", HAVEN_MIN_QUANTUM_MS,
+                            HAVEN_MAX_QUANTUM_MS);
                     return -1;
                 }
                 q = (uint32_t)val;
@@ -663,8 +671,8 @@ int sched_cmd_control(int argc, char **argv) {
         sync_timer_arming();
         emit_sched_event("policy_change",
                          (g_sched.running_idx >= 0) ? &g_sched.jobs[g_sched.running_idx] : NULL);
-        printf("[sched] switched to %s (quantum=%u ms)\n",
-               policy_algo_name(g_sched.policy.algo), g_sched.policy.quantum_ms);
+        printf("[sched] switched to %s (quantum=%u ms)\n", policy_algo_name(g_sched.policy.algo),
+               g_sched.policy.quantum_ms);
         return 0;
     }
 

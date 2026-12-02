@@ -3,9 +3,11 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -121,13 +123,14 @@ static void test_interactive_pty_and_toctou(const char *qdir) {
         close(sfd);
         close(pty_m);
         haven_stub_set_quarantine_dir(qdir);
-        char *argv[] = {
-            "smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs", root, NULL};
+        char *argv[] = {"smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs",
+                        root,         NULL};
         int rc = smartclean_cmd_main(7, argv);
         _exit(rc == 0 ? 0 : 1);
     }
 
-    /* Confirm 1: no category exclusion, reject CAUTION dup ('n'), type 'yes', then bare 'y' at Confirm 2 */
+    /* Confirm 1: no category exclusion, reject CAUTION dup ('n'), type 'yes', then bare 'y' at
+     * Confirm 2 */
     assert(pty_wait_for_text(pty_m, "Exclude any categories?", 3000));
     write_all(pty_m, "\n");
     assert(pty_wait_for_text(pty_m, "Include this file?", 3000));
@@ -159,8 +162,8 @@ static void test_interactive_pty_and_toctou(const char *qdir) {
         close(pty_m);
         setenv("HAVEN_CLEAN_TIMEOUT_MS", "150", 1);
         haven_stub_set_quarantine_dir(qdir);
-        char *argv[] = {
-            "smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs", root, NULL};
+        char *argv[] = {"smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs",
+                        root,         NULL};
         _exit(smartclean_cmd_main(7, argv) == 0 ? 0 : 1);
     }
     /* Do not send anything -> Confirm 1 times out cleanly */
@@ -169,7 +172,8 @@ static void test_interactive_pty_and_toctou(const char *qdir) {
     close(pty_m);
     assert(file_exists(f1));
 
-    /* Case C: Exact 'CLEAN 2' + TOCTOU guard skips f2 when f2 is modified before Confirm 2 completes */
+    /* Case C: Exact 'CLEAN 2' + TOCTOU guard skips f2 when f2 is modified before Confirm 2
+     * completes */
     pty_m = posix_openpt(O_RDWR | O_NOCTTY);
     assert(pty_m >= 0 && grantpt(pty_m) == 0 && unlockpt(pty_m) == 0);
     sname = ptsname(pty_m);
@@ -182,8 +186,8 @@ static void test_interactive_pty_and_toctou(const char *qdir) {
         close(sfd);
         close(pty_m);
         haven_stub_set_quarantine_dir(qdir);
-        char *argv[] = {
-            "smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs", root, NULL};
+        char *argv[] = {"smartclean", "--apply", "--show-recent", "--threshold", "40", "--no-refs",
+                        root,         NULL};
         _exit(smartclean_cmd_main(7, argv) == 0 ? 0 : 1);
     }
 
@@ -274,9 +278,17 @@ int main(void) {
     assert(haven_stub_event_count() > 0);
     assert(haven_stub_quarantine_count() == 0);
 
-    /* 2. Protected system path (/etc) must be refused */
+    /* 2. Protected system paths (/etc and /) and invalid numeric flags must be refused */
     char *sys_argv[] = {"smartclean", "--dry-run", "/etc", NULL};
     assert(smartclean_cmd_main(3, sys_argv) != 0);
+    char *root_argv[] = {"smartclean", "--dry-run", "/", NULL};
+    assert(smartclean_cmd_main(3, root_argv) != 0);
+    char *bad_thresh[] = {"smartclean", "--threshold", "abc", root, NULL};
+    assert(smartclean_cmd_main(4, bad_thresh) != 0);
+    char *bad_depth[] = {"smartclean", "--max-depth", "abc", root, NULL};
+    assert(smartclean_cmd_main(4, bad_depth) != 0);
+    char *bad_stale[] = {"smartclean", "--stale-days", "5xyz", root, NULL};
+    assert(smartclean_cmd_main(4, bad_stale) != 0);
 
     /* 3. Non-interactive --apply without --yes must fail (when stdin is not a tty) */
     if (!isatty(STDIN_FILENO)) {
@@ -286,8 +298,8 @@ int main(void) {
     }
 
     /* 4. --apply --yes cleans ONLY SAFE items (tmp, zero), preserves CAUTION/SENSITIVE/BLOCKED */
-    char *apply_yes[] = {
-        "smartclean", "--apply", "--yes", "--show-recent", "--no-refs", root, NULL};
+    char *apply_yes[] = {"smartclean", "--apply", "--yes", "--show-recent",
+                         "--no-refs",  root,      NULL};
     assert(smartclean_cmd_main(6, apply_yes) == 0);
 
     assert(!file_exists(p_tmp));
@@ -303,7 +315,21 @@ int main(void) {
 
     close(held_fd);
 
-    /* 5. Interactive PTY double confirmation + timeout + TOCTOU guard */
+    /* 5. mmap-ed file must be BLOCKED even after closing its fd */
+    char p_mmap[512];
+    snprintf(p_mmap, sizeof(p_mmap), "%s/mapped.tmp", root);
+    write_bytes_file(p_mmap, "mmap locked payload", 19, 0644, 10);
+    int mfd = open(p_mmap, O_RDONLY);
+    assert(mfd >= 0);
+    void *mptr = mmap(NULL, 19, PROT_READ, MAP_PRIVATE, mfd, 0);
+    assert(mptr != MAP_FAILED);
+    close(mfd);
+    assert(smartclean_cmd_main(6, apply_yes) == 0);
+    assert(file_exists(p_mmap));
+    munmap(mptr, 19);
+    unlink(p_mmap);
+
+    /* 6. Interactive PTY double confirmation + timeout + TOCTOU guard */
     test_interactive_pty_and_toctou(qdir);
 
     /* Cleanup temp directories */

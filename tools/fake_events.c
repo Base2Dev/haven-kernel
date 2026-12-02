@@ -63,9 +63,12 @@ static void send_initial_snapshot(int client_fd, unsigned long *seq) {
         "\"avg_wait_ms\":45.0,\"avg_turnaround_ms\":310.0,\"avg_response_ms\":12.0,"
         "\"queue\":[4122,4123],"
         "\"jobs\":["
-        "{\"pid\":4121,\"name\":\"cpu_burn\",\"prio\":2,\"state\":\"running\",\"cpu_ms\":180,\"runtime_ms\":220},"
-        "{\"pid\":4122,\"name\":\"sort_job\",\"prio\":1,\"state\":\"ready\",\"cpu_ms\":95,\"runtime_ms\":200},"
-        "{\"pid\":4123,\"name\":\"io_worker\",\"prio\":4,\"state\":\"ready\",\"cpu_ms\":40,\"runtime_ms\":180}"
+        "{\"pid\":4121,\"name\":\"cpu_burn\",\"prio\":2,\"state\":\"running\",\"cpu_ms\":180,"
+        "\"runtime_ms\":220},"
+        "{\"pid\":4122,\"name\":\"sort_job\",\"prio\":1,\"state\":\"ready\",\"cpu_ms\":95,"
+        "\"runtime_ms\":200},"
+        "{\"pid\":4123,\"name\":\"io_worker\",\"prio\":4,\"state\":\"ready\",\"cpu_ms\":40,"
+        "\"runtime_ms\":180}"
         "],"
         "\"storage\":{\"used_pct\":61,\"quarantine_items\":2,\"quarantine_bytes\":4194304}}\n",
         t, *seq);
@@ -104,12 +107,13 @@ static void emit_step_event(int *clients, size_t max_clients, unsigned long step
                  t, *seq);
         break;
     case 3:
-        snprintf(buf, sizeof(buf),
-                 "{\"t\":%.3f,\"seq\":%lu,\"type\":\"clean\",\"action\":\"scan_result\","
-                 "\"path\":\"/home/u/Docs/report(1).pdf\",\"category\":\"Duplicate\","
-                 "\"bytes\":2202009,\"age\":\"3 days\",\"age_band\":\"1 to 6 days\","
-                 "\"score\":70,\"tier\":\"CAUTION\",\"reason\":\"Duplicate copy (oldest copy kept)\"}\n",
-                 t, *seq);
+        snprintf(
+            buf, sizeof(buf),
+            "{\"t\":%.3f,\"seq\":%lu,\"type\":\"clean\",\"action\":\"scan_result\","
+            "\"path\":\"/home/u/Docs/report(1).pdf\",\"category\":\"Duplicate\","
+            "\"bytes\":2202009,\"age\":\"3 days\",\"age_band\":\"1 to 6 days\","
+            "\"score\":70,\"tier\":\"CAUTION\",\"reason\":\"Duplicate copy (oldest copy kept)\"}\n",
+            t, *seq);
         break;
     case 4:
         snprintf(buf, sizeof(buf),
@@ -175,8 +179,8 @@ int main(int argc, char **argv) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%.*s",
-             (int)(sizeof(addr.sun_path) - 1), sock_path);
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%.*s", (int)(sizeof(addr.sun_path) - 1),
+             sock_path);
 
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         perror("bind");

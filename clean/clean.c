@@ -69,6 +69,20 @@ static void print_usage(void) {
            CLEAN_DEFAULT_THRESHOLD, CLEAN_DEFAULT_STALE_DAYS);
 }
 
+static bool parse_long_range(const char *s, long min_val, long max_val, long *out) {
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    char *endp = NULL;
+    errno = 0;
+    long v = strtol(s, &endp, 10);
+    if (errno != 0 || *endp != '\0' || v < min_val || v > max_val) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
 static int parse_args(int argc, char **argv, clean_opts_t *opts) {
     memset(opts, 0, sizeof(*opts));
     opts->target_dir = ".";
@@ -98,22 +112,22 @@ static int parse_args(int argc, char **argv, clean_opts_t *opts) {
             print_usage();
             return 1;
         } else if (strcmp(argv[i], "--threshold") == 0 && i + 1 < argc) {
-            long v = strtol(argv[++i], NULL, 10);
-            if (v < 0 || v > 100) {
+            long v = 0;
+            if (!parse_long_range(argv[++i], 0, 100, &v)) {
                 fprintf(stderr, "smartclean: --threshold must be 0..100\n");
                 return -1;
             }
             opts->threshold = (int)v;
         } else if (strcmp(argv[i], "--stale-days") == 0 && i + 1 < argc) {
-            long v = strtol(argv[++i], NULL, 10);
-            if (v < 1) {
+            long v = 0;
+            if (!parse_long_range(argv[++i], 1, 36500, &v)) {
                 fprintf(stderr, "smartclean: --stale-days must be >= 1\n");
                 return -1;
             }
             opts->stale_days = (int)v;
         } else if (strcmp(argv[i], "--max-depth") == 0 && i + 1 < argc) {
-            long v = strtol(argv[++i], NULL, 10);
-            if (v < 0) {
+            long v = 0;
+            if (!parse_long_range(argv[++i], 0, 1024, &v)) {
                 fprintf(stderr, "smartclean: --max-depth must be >= 0\n");
                 return -1;
             }
@@ -137,8 +151,8 @@ static void print_report(const clean_ctx_t *ctx, clean_entry_t **sorted, size_t 
            "Age(<1d:+0, 1-6d:+10, 1-4w:+20, 1-6m:+30, >6m:+35) + Location(+5 tmp/dl/cache, -20 "
            "sensitive)\n\n");
 
-    printf("%-10s %-40s %-10s %-10s %-10s %-5s %-10s %s\n",
-           "CATEGORY", "FILE", "SIZE", "AGE", "LAST USED", "SCORE", "RISK", "WHY / IMPACT");
+    printf("%-10s %-40s %-10s %-10s %-10s %-5s %-10s %s\n", "CATEGORY", "FILE", "SIZE", "AGE",
+           "LAST USED", "SCORE", "RISK", "WHY / IMPACT");
 
     clean_age_band_t last_band = CLEAN_AGE_BAND_COUNT;
     for (size_t i = 0; i < visible_count; i++) {
@@ -151,9 +165,8 @@ static void print_report(const clean_ctx_t *ctx, clean_entry_t **sorted, size_t 
         clean_format_bytes(e->size, sz_buf, sizeof(sz_buf));
         clean_format_duration(e->age_sec, age_buf, sizeof(age_buf));
         clean_format_duration(e->last_used_sec, lu_buf, sizeof(lu_buf));
-        printf("%-10s %-40s %-10s %-10s %-10s %-5d %-10s %s\n",
-               clean_category_name(e->category), e->path, sz_buf, age_buf, lu_buf, e->score,
-               clean_tier_name(e->tier), e->reason);
+        printf("%-10s %-40s %-10s %-10s %-10s %-5d %-10s %s\n", clean_category_name(e->category),
+               e->path, sz_buf, age_buf, lu_buf, e->score, clean_tier_name(e->tier), e->reason);
     }
 
     printf("\nReclaimable Space by Category (excluding BLOCKED):\n");
@@ -260,7 +273,8 @@ static bool toctou_recheck_safe(const clean_entry_t *e, char *skip_reason, size_
         snprintf(skip_reason, reason_sz, "File disappeared before cleanup (%s)", strerror(errno));
         return false;
     }
-    if (st.st_ino != e->ino || (uint64_t)st.st_size != e->size || st.st_mtime != e->mtime_sec) {
+    if (!S_ISREG(st.st_mode) || st.st_dev != e->dev || st.st_ino != e->ino ||
+        (uint64_t)st.st_size != e->size || st.st_mtime != e->mtime_sec) {
         snprintf(skip_reason, reason_sz, "TOCTOU check failed: file modified after scan");
         return false;
     }
@@ -351,11 +365,16 @@ static int run_apply_flow(clean_ctx_t *ctx) {
         }
         if (line[0] != '\0' && strcmp(line, "none") != 0) {
             bool excl[CLEAN_CAT_COUNT] = {false};
-            if (strstr(line, "temp") != NULL) excl[CLEAN_CAT_TEMP] = true;
-            if (strstr(line, "cache") != NULL) excl[CLEAN_CAT_CACHE] = true;
-            if (strstr(line, "duplicate") != NULL) excl[CLEAN_CAT_DUPLICATE] = true;
-            if (strstr(line, "stale") != NULL) excl[CLEAN_CAT_STALE] = true;
-            if (strstr(line, "zero") != NULL) excl[CLEAN_CAT_ZERO_BYTE] = true;
+            if (strstr(line, "temp") != NULL)
+                excl[CLEAN_CAT_TEMP] = true;
+            if (strstr(line, "cache") != NULL)
+                excl[CLEAN_CAT_CACHE] = true;
+            if (strstr(line, "duplicate") != NULL)
+                excl[CLEAN_CAT_DUPLICATE] = true;
+            if (strstr(line, "stale") != NULL)
+                excl[CLEAN_CAT_STALE] = true;
+            if (strstr(line, "zero") != NULL)
+                excl[CLEAN_CAT_ZERO_BYTE] = true;
             for (size_t i = 0; i < ctx->entry_count; i++) {
                 clean_entry_t *e = &ctx->entries[i];
                 if (e->selected && excl[e->category]) {
@@ -398,8 +417,7 @@ static int run_apply_flow(clean_ctx_t *ctx) {
         printf("Approve selection of %zu file(s) (%s)? Type 'yes' to continue: ", selected_count,
                total_buf);
         fflush(stdout);
-        if (!read_line_with_timeout(line, sizeof(line), timeout_ms) ||
-            strcmp(line, "yes") != 0) {
+        if (!read_line_with_timeout(line, sizeof(line), timeout_ms) || strcmp(line, "yes") != 0) {
             emit_clean_confirm_event("confirm_1", selected_count, selected_bytes, false);
             printf("Cleanup cancelled at confirmation 1.\n");
             return 0;

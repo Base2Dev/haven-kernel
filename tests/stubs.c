@@ -85,8 +85,8 @@ void haven_emit_event(const char *type, const char *action, const char *json_pay
 
     if (g_emit_to_stderr) {
         if (json_payload_fields != NULL && json_payload_fields[0] != '\0') {
-            fprintf(stderr, "{\"t\":%.3f,\"seq\":%lu,\"type\":\"%s\",\"action\":\"%s\",%s}\n",
-                    t, g_seq, type, action, json_payload_fields);
+            fprintf(stderr, "{\"t\":%.3f,\"seq\":%lu,\"type\":\"%s\",\"action\":\"%s\",%s}\n", t,
+                    g_seq, type, action, json_payload_fields);
         } else {
             fprintf(stderr, "{\"t\":%.3f,\"seq\":%lu,\"type\":\"%s\",\"action\":\"%s\"}\n", t,
                     g_seq, type, action);

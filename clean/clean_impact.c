@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -55,8 +56,8 @@ static void read_proc_comm(pid_t pid, char *comm_out, size_t comm_sz) {
     fclose(fp);
 }
 
-static void add_proc_open(proc_open_index_t *idx, pid_t pid, const char *comm, dev_t dev,
-                          ino_t ino, const char *path) {
+static void add_proc_open(proc_open_index_t *idx, pid_t pid, const char *comm, dev_t dev, ino_t ino,
+                          const char *path) {
     if (idx->count == idx->cap) {
         size_t new_cap = (idx->cap == 0) ? 256 : idx->cap * 2;
         proc_open_entry_t *tmp = realloc(idx->items, new_cap * sizeof(*tmp));
@@ -104,7 +105,7 @@ static void build_proc_open_index(proc_open_index_t *idx) {
             }
         }
 
-        /* Check /proc/<pid>/fd/* */
+        /* Check /proc/<pid>/fd entries */
         snprintf(pbuf, sizeof(pbuf), "/proc/%d/fd", (int)pid);
         DIR *fd_dir = opendir(pbuf);
         if (fd_dir != NULL) {
@@ -206,7 +207,7 @@ bool clean_is_file_in_use(dev_t dev, ino_t ino, const char *real_path, pid_t *pi
             used = true;
         }
 
-        /* Check /proc/<pid>/fd/* */
+        /* Check /proc/<pid>/fd entries */
         if (!used) {
             snprintf(pbuf, sizeof(pbuf), "/proc/%d/fd", (int)pid);
             DIR *fd_dir = opendir(pbuf);
@@ -283,15 +284,13 @@ static bool is_sensitive_config_or_secret(const clean_entry_t *e) {
     if (strstr(p, "/.ssh/") != NULL || strstr(p, "/.gnupg/") != NULL ||
         strstr(p, "/.git/") != NULL || strstr(p, "/.mozilla/") != NULL ||
         strstr(p, "/.password-store/") != NULL || strstr(p, "/keyrings/") != NULL ||
-        strstr(p, "/.config/google-chrome/") != NULL ||
-        strstr(p, "/.config/chromium/") != NULL) {
+        strstr(p, "/.config/google-chrome/") != NULL || strstr(p, "/.config/chromium/") != NULL) {
         return true;
     }
     if (strcmp(base, ".env") == 0 || strncmp(base, ".env.", 5) == 0 ||
         strcmp(base, "known_hosts") == 0 || strcmp(base, "authorized_keys") == 0 ||
-        has_suffix(base, ".pem") || has_suffix(base, ".key") ||
-        has_suffix(base, ".p12") || has_suffix(base, ".pfx") ||
-        has_suffix(base, ".kdbx") || has_suffix(base, ".kdb") ||
+        has_suffix(base, ".pem") || has_suffix(base, ".key") || has_suffix(base, ".p12") ||
+        has_suffix(base, ".pfx") || has_suffix(base, ".kdbx") || has_suffix(base, ".kdb") ||
         strncmp(base, "id_rsa", 6) == 0 || strncmp(base, "id_ed25519", 10) == 0) {
         return true;
     }
@@ -314,7 +313,10 @@ static bool is_executable_or_library(const clean_entry_t *e) {
         return false;
     }
     uint8_t magic[4] = {0, 0, 0, 0};
-    ssize_t n = read(fd, magic, sizeof(magic));
+    ssize_t n;
+    do {
+        n = read(fd, magic, sizeof(magic));
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n >= 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F') {
         return true;
@@ -486,8 +488,8 @@ void clean_run_impact_checks(clean_ctx_t *ctx) {
         const char *sym_from = find_reverse_symlink(ctx, e);
         if (sym_from != NULL) {
             e->tier = CLEAN_TIER_CAUTION;
-            snprintf(e->reason, sizeof(e->reason), "Linked from %.*s; that link would break",
-                     180, sym_from);
+            snprintf(e->reason, sizeof(e->reason), "Linked from %.*s; that link would break", 180,
+                     sym_from);
             continue;
         }
         if (e->nlink > 1) {

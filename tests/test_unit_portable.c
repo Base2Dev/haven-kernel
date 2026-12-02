@@ -129,7 +129,8 @@ static void test_policy_rr_and_priority(void) {
     jobs[0].info.state = HAVEN_PROC_RUNNING;
     assert(policy_should_preempt(&ps, jobs, 0) == true);
 
-    /* Live switch to Priority rebuilds remaining queue by priority (102 prio=1 before 103 prio=3) */
+    /* Live switch to Priority rebuilds remaining queue by priority (102 prio=1 before 103 prio=3)
+     */
     ps.algo = HAVEN_ALGO_PRIORITY_PREEMPT;
     policy_rebuild(&ps, jobs);
     policy_format_queue_json(&ps, jobs, qbuf, sizeof(qbuf));

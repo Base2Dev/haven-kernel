@@ -133,11 +133,9 @@ bool policy_on_tick(sched_policy_state_t *ps, sched_job_t *jobs, uint64_t now_ms
             }
             if (now_ms > j->ready_since_ms) {
                 uint64_t waited = now_ms - j->ready_since_ms;
-                int boost = (int)(waited / HAVEN_AGING_INTERVAL_MS);
-                int target_prio = j->info.priority - boost;
-                if (target_prio < 0) {
-                    target_prio = 0;
-                }
+                uint64_t boost = waited / HAVEN_AGING_INTERVAL_MS;
+                int target_prio =
+                    (boost >= (uint64_t)j->info.priority) ? 0 : (j->info.priority - (int)boost);
                 if (target_prio != j->effective_prio) {
                     j->effective_prio = target_prio;
                     changed = true;
@@ -198,12 +196,15 @@ bool policy_should_preempt(const sched_policy_state_t *ps, const sched_job_t *jo
         return jobs[ps->queue[0]].effective_prio <= running->effective_prio;
 
     case HAVEN_ALGO_MLFQ: {
+        if (ps->count == 0) {
+            return false;
+        }
         uint32_t allowed_ticks = 1U << (unsigned)running->info.mlfq_level;
         if (running->slice_ticks >= allowed_ticks) {
             return true;
         }
         /* Also preempt if a higher-priority MLFQ queue has a ready job */
-        if (ps->count > 0 && jobs[ps->queue[0]].info.mlfq_level < running->info.mlfq_level) {
+        if (jobs[ps->queue[0]].info.mlfq_level < running->info.mlfq_level) {
             return true;
         }
         return false;
@@ -225,7 +226,8 @@ void policy_format_queue_json(const sched_policy_state_t *ps, const sched_job_t 
     buf[pos++] = '[';
     for (size_t i = 0; i < ps->count; i++) {
         int idx = ps->queue[i];
-        int n = snprintf(buf + pos, buf_sz - pos, "%s%d", (i == 0) ? "" : ",", (int)jobs[idx].info.pid);
+        int n =
+            snprintf(buf + pos, buf_sz - pos, "%s%d", (i == 0) ? "" : ",", (int)jobs[idx].info.pid);
         if (n < 0 || (size_t)n >= buf_sz - pos - 1) {
             break;
         }
