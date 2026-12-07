@@ -40,4 +40,7 @@ bool builtins_should_exit(int *exit_code_out);
 /* Formats the shell prompt showing the current working directory (e.g. "haven:~/test> "). */
 void builtins_format_prompt(char *out, size_t out_sz);
 
+/* Prints the concise TUI/shell quick-command reference. */
+void builtins_print_help(void);
+
 #endif /* HAVEN_SHELL_BUILTINS_H */

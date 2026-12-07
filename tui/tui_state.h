@@ -29,6 +29,8 @@ typedef struct {
     char state[16]; /* "RUN", "READY", "STOP", "DONE" */
     uint64_t cpu_ms;
     uint64_t waiting_ms;
+    uint64_t turnaround_ms;
+    uint64_t switches;
     char gantt[TUI_GANTT_COLS + 1]; /* 30-second timeline: '#' running, '.' waiting, ' ' empty */
 } tui_proc_entry_t;
 

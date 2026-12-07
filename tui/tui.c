@@ -5,6 +5,7 @@
 #include "shell/jobs.h"
 
 #include <ctype.h>
+#include <inttypes.h>
 #include <ncurses.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,20 @@
 #define CP_ACCENT 6
 #define CP_WARN 7
 
+typedef enum {
+    MENU_NONE = 0,
+    MENU_MAIN = 1,
+    MENU_SCHED = 2,
+    MENU_RECOVERY = 3,
+    MENU_DEMO = 4,
+} tui_menu_page_t;
+
+typedef struct {
+    const char *label;
+    const char *cmd;        /* Non-NULL: execute this command */
+    tui_menu_page_t target; /* If cmd == NULL: switch to this menu page */
+} tui_menu_item_t;
+
 typedef struct {
     bool initialized;
     bool ncurses_inited;
@@ -40,6 +55,10 @@ typedef struct {
     size_t input_len;
     size_t cursor;
     int hist_idx; /* -1 when editing fresh line, else index into builtins history */
+
+    /* Choice-based menu overlay state */
+    tui_menu_page_t menu_page;
+    size_t menu_sel;
 
     /* Output capture fds (using unlinked temp file so output never blocks on 64KB pipe limit) */
     bool capturing;
@@ -55,11 +74,79 @@ static tui_ctx_t g_tui = {
     .suspended = false,
     .has_colors = false,
     .hist_idx = -1,
+    .menu_page = MENU_NONE,
+    .menu_sel = 0,
     .capturing = false,
     .saved_stdout = -1,
     .saved_stderr = -1,
     .cap_file = NULL,
 };
+
+static const tui_menu_item_t k_menu_main[] = {
+    {"Demo / Showcase Components...", NULL, MENU_DEMO},
+    {"Scan current folder (dry-run)", "scan .", MENU_NONE},
+    {"Scan Downloads (dry-run)", "scan downloads", MENU_NONE},
+    {"Scan Cache ~/.cache (dry-run)", "scan cache", MENU_NONE},
+    {"Clean SAFE files in current folder", "clean .", MENU_NONE},
+    {"Clean SAFE files in Downloads", "clean downloads", MENU_NONE},
+    {"Clean SAFE caches (~/.cache)", "clean cache", MENU_NONE},
+    {"Scheduler Policy & Stats...", NULL, MENU_SCHED},
+    {"Recovery / Quarantine...", NULL, MENU_RECOVERY},
+    {"Close Menu", NULL, MENU_NONE},
+};
+
+static const tui_menu_item_t k_menu_sched[] = {
+    {"Round Robin (100 ms)", "rr 100", MENU_NONE},
+    {"Round Robin (60 ms - fast)", "rr 60", MENU_NONE},
+    {"Priority (Preemptive + Aging)", "prio", MENU_NONE},
+    {"Priority (Non-Preemptive)", "prio --non-preemptive", MENU_NONE},
+    {"MLFQ (Base 60 ms)", "mlfq 60", MENU_NONE},
+    {"Show Scheduler Queue", "queue", MENU_NONE},
+    {"View Scheduler Stats", "stats", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_recovery[] = {
+    {"List Quarantined Files (trash)", "trash", MENU_NONE},
+    {"Restore Latest Batch (restore)", "restore", MENU_NONE},
+    {"Purge Quarantine Permanently (purge)", "purge", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_demo[] = {
+    {"Full Showcase (5 Long Jobs 6-40s + SmartClean)", "demo all", MENU_NONE},
+    {"Scheduler Demo (5 Long CPU + IO Jobs, 6-40s)", "demo sched", MENU_NONE},
+    {"SmartClean + Quarantine Demo (Safe Sandbox)", "demo clean", MENU_NONE},
+    {"Spawn 1 Long CPU Job (cpu_burn 30s)", "demo cpu", MENU_NONE},
+    {"Spawn 1 Long I/O Job (io_burn ~28s)", "demo io", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t *get_menu_items(tui_menu_page_t page, size_t *count_out,
+                                             const char **title_out) {
+    switch (page) {
+    case MENU_MAIN:
+        *count_out = sizeof(k_menu_main) / sizeof(k_menu_main[0]);
+        *title_out = " Haven Setup & Actions ";
+        return k_menu_main;
+    case MENU_SCHED:
+        *count_out = sizeof(k_menu_sched) / sizeof(k_menu_sched[0]);
+        *title_out = " Choose Scheduler Policy ";
+        return k_menu_sched;
+    case MENU_RECOVERY:
+        *count_out = sizeof(k_menu_recovery) / sizeof(k_menu_recovery[0]);
+        *title_out = " Recovery & Quarantine ";
+        return k_menu_recovery;
+    case MENU_DEMO:
+        *count_out = sizeof(k_menu_demo) / sizeof(k_menu_demo[0]);
+        *title_out = " Showcase & Dummy Processes ";
+        return k_menu_demo;
+    default:
+        *count_out = 0;
+        *title_out = "";
+        return NULL;
+    }
+}
 
 static void on_event_sink(const char *json_line, void *userdata) {
     (void)userdata;
@@ -76,6 +163,7 @@ static void start_ncurses(void) {
         noecho();
         keypad(stdscr, TRUE);
         nodelay(stdscr, TRUE);
+        set_escdelay(50);
         curs_set(1);
 
         if (has_colors()) {
@@ -98,6 +186,7 @@ static void start_ncurses(void) {
         noecho();
         keypad(stdscr, TRUE);
         nodelay(stdscr, TRUE);
+        set_escdelay(50);
         curs_set(1);
         clearok(curscr, TRUE);
     }
@@ -184,21 +273,18 @@ static void tui_render(void) {
     }
 
     /* --- 1. Top Header Box (rows 0..2) --- */
-    if (g_tui.has_colors) {
-        attron(COLOR_PAIR(CP_BORDER));
-    }
+    attrset(g_tui.has_colors ? COLOR_PAIR(CP_BORDER) : A_NORMAL);
     mvaddch(0, 0, '+');
     draw_hline_box(0, 1, cols - 2, '-');
     mvaddch(0, cols - 1, '+');
-    draw_str_clipped(0, 2, cols - 4, " haven [F2: plain | PgUp/PgDn: scroll] ");
+    draw_str_clipped(0, 2, cols - 4,
+                     " haven [F1: help | F2: plain | F3: menu | Ctrl+L: redraw | PgUp/PgDn] ");
     mvaddch(1, 0, '|');
     mvaddch(1, cols - 1, '|');
     mvaddch(2, 0, '+');
     draw_hline_box(2, 1, cols - 2, '-');
     mvaddch(2, cols - 1, '+');
-    if (g_tui.has_colors) {
-        attroff(COLOR_PAIR(CP_BORDER));
-    }
+    attrset(A_NORMAL);
 
     char left_hdr[128], right_hdr[128];
     snprintf(left_hdr, sizeof(left_hdr), "Scheduler: %s (q=%ums)  SW:%llu", algo_upper,
@@ -206,12 +292,12 @@ static void tui_render(void) {
     snprintf(right_hdr, sizeof(right_hdr), "Jobs: %d run  %d ready  %d stop  %d done", cnt_run,
              cnt_ready, cnt_stop, cnt_done);
     if (g_tui.has_colors) {
-        attron(COLOR_PAIR(CP_ACCENT) | A_BOLD);
+        attrset(COLOR_PAIR(CP_ACCENT) | A_BOLD);
+    } else {
+        attrset(A_BOLD);
     }
     draw_str_clipped(1, 2, cols - 4, left_hdr);
-    if (g_tui.has_colors) {
-        attroff(COLOR_PAIR(CP_ACCENT) | A_BOLD);
-    }
+    attrset(A_NORMAL);
     int rlen = (int)strlen(right_hdr);
     if (cols - 3 - rlen > (int)strlen(left_hdr) + 3) {
         draw_str_clipped(1, cols - 2 - rlen, rlen, right_hdr);
@@ -229,12 +315,20 @@ static void tui_render(void) {
         mid_rows = rows - mid_top - 4;
     }
     int storage_top = mid_top + mid_rows;
+    /* Give Process queue extra width when terminal >= 80 cols while keeping 30s Gantt intact */
     int split_x = cols / 2;
+    if (cols >= 84) {
+        int want_right = 40; /* '| ' + 'P12345 ' (7) + 30 Gantt cols + '|' */
+        int candidate = cols - want_right;
+        if (candidate > split_x) {
+            split_x = candidate;
+        }
+    }
+    int left_w = split_x - 3;
+    int right_w = cols - split_x - 3;
 
     /* --- 2. Middle Split: Process Queue (left) & Gantt (right) --- */
-    if (g_tui.has_colors) {
-        attron(COLOR_PAIR(CP_BORDER));
-    }
+    attrset(g_tui.has_colors ? COLOR_PAIR(CP_BORDER) : A_NORMAL);
     for (int r = mid_top; r < storage_top; r++) {
         mvaddch(r, 0, '|');
         mvaddch(r, split_x, '|');
@@ -245,49 +339,120 @@ static void tui_render(void) {
     draw_hline_box(storage_top, 1, cols - 2, '-');
     mvaddch(storage_top, split_x, '+');
     mvaddch(storage_top, cols - 1, '+');
-    if (g_tui.has_colors) {
-        attroff(COLOR_PAIR(CP_BORDER));
+    attrset(A_NORMAL);
+
+    /* Compute average wait & turnaround across completed jobs for title summary */
+    uint64_t sum_wait = 0, sum_turn = 0;
+    int done_metrics_cnt = 0;
+    for (size_t i = 0; i < g_tui.state.proc_count; i++) {
+        const tui_proc_entry_t *p = &g_tui.state.procs[i];
+        if (p->active && strcmp(p->state, "DONE") == 0 && p->turnaround_ms > 0) {
+            sum_wait += p->waiting_ms;
+            sum_turn += p->turnaround_ms;
+            done_metrics_cnt++;
+        }
+    }
+    char pq_title[96];
+    if (done_metrics_cnt > 0 && left_w >= 44) {
+        snprintf(pq_title, sizeof(pq_title), "Process queue (AvgW:%" PRIu64 "ms AvgT:%" PRIu64 "ms)",
+                 sum_wait / (uint64_t)done_metrics_cnt, sum_turn / (uint64_t)done_metrics_cnt);
+    } else {
+        snprintf(pq_title, sizeof(pq_title), "Process queue");
     }
 
-    attron(A_BOLD);
-    draw_str_clipped(mid_top, 2, split_x - 3, "Process queue");
-    draw_str_clipped(mid_top, split_x + 2, cols - split_x - 3, "Gantt (last 30 s)");
-    attroff(A_BOLD);
+    attrset(A_BOLD);
+    draw_str_clipped(mid_top, 2, left_w, pq_title);
+    draw_str_clipped(mid_top, split_x + 2, right_w,
+                     (right_w >= 34) ? "Gantt (last 30 s) [#=RUN .=WAIT]" : "Gantt (last 30 s)");
+    attrset(A_NORMAL);
 
     if (mid_rows >= 2) {
-        attron(A_DIM);
-        draw_str_clipped(mid_top + 1, 2, split_x - 3, "PID    NAME         PRI  STATE");
-        attroff(A_DIM);
+        attrset(A_DIM);
+        if (left_w >= 54) {
+            draw_str_clipped(mid_top + 1, 2, left_w,
+                             "PID    NAME         PRI  STATE  CPU(ms) WAIT(ms)   SW");
+        } else if (left_w >= 45) {
+            draw_str_clipped(mid_top + 1, 2, left_w,
+                             "PID    NAME       PRI STATE  CPU(ms) WAIT(ms)  SW");
+        } else if (left_w >= 37) {
+            draw_str_clipped(mid_top + 1, 2, left_w, "PID    NAME       PRI STATE  CPU(ms)");
+        } else {
+            draw_str_clipped(mid_top + 1, 2, left_w, "PID    NAME         PRI  STATE");
+        }
+        attrset(A_NORMAL);
+    }
+
+    /* Order active jobs (RUN/READY/STOP) first in spawn order, then newest DONE jobs */
+    size_t order[TUI_MAX_PROCS];
+    size_t order_cnt = 0;
+    for (size_t i = 0; i < g_tui.state.proc_count && order_cnt < TUI_MAX_PROCS; i++) {
+        const tui_proc_entry_t *p = &g_tui.state.procs[i];
+        if (p->active && strcmp(p->state, "DONE") != 0) {
+            order[order_cnt++] = i;
+        }
+    }
+    for (size_t rev = g_tui.state.proc_count; rev > 0 && order_cnt < TUI_MAX_PROCS; rev--) {
+        size_t i = rev - 1;
+        const tui_proc_entry_t *p = &g_tui.state.procs[i];
+        if (p->active && strcmp(p->state, "DONE") == 0) {
+            order[order_cnt++] = i;
+        }
     }
 
     int max_list_rows = mid_rows - 2;
-    size_t start_idx = 0;
-    if (max_list_rows > 0 && g_tui.state.proc_count > (size_t)max_list_rows) {
-        start_idx = g_tui.state.proc_count - (size_t)max_list_rows;
-    }
-    for (int r = 0; r < max_list_rows && (start_idx + (size_t)r) < g_tui.state.proc_count; r++) {
-        const tui_proc_entry_t *p = &g_tui.state.procs[start_idx + (size_t)r];
+    for (int r = 0; r < max_list_rows && (size_t)r < order_cnt; r++) {
+        const tui_proc_entry_t *p = &g_tui.state.procs[order[(size_t)r]];
         int y = mid_top + 2 + r;
-        char row_left[128];
-        snprintf(row_left, sizeof(row_left), "%-6d %-12.12s %-4d ", (int)p->pid, p->name, p->prio);
-        draw_str_clipped(y, 2, split_x - 3, row_left);
+        char row_left[64];
+        char row_right[64] = {0};
+
+        if (left_w >= 54) {
+            snprintf(row_left, sizeof(row_left), "%-6d %-12.12s %-4d ", (int)p->pid, p->name,
+                     p->prio);
+            snprintf(row_right, sizeof(row_right), " %7" PRIu64 " %8" PRIu64 " %4" PRIu64, p->cpu_ms,
+                     p->waiting_ms, p->switches);
+        } else if (left_w >= 45) {
+            snprintf(row_left, sizeof(row_left), "%-6d %-10.10s %-3d ", (int)p->pid, p->name,
+                     p->prio);
+            snprintf(row_right, sizeof(row_right), " %7" PRIu64 " %8" PRIu64 " %3" PRIu64, p->cpu_ms,
+                     p->waiting_ms, p->switches);
+        } else if (left_w >= 37) {
+            snprintf(row_left, sizeof(row_left), "%-6d %-10.10s %-3d ", (int)p->pid, p->name,
+                     p->prio);
+            snprintf(row_right, sizeof(row_right), " %7" PRIu64, p->cpu_ms);
+        } else {
+            snprintf(row_left, sizeof(row_left), "%-6d %-12.12s %-4d ", (int)p->pid, p->name,
+                     p->prio);
+        }
+
+        attrset(A_NORMAL);
+        draw_str_clipped(y, 2, left_w, row_left);
 
         int st_x = 2 + (int)strlen(row_left);
         if (st_x < split_x - 1) {
+            char st_buf[8];
+            snprintf(st_buf, sizeof(st_buf), "%-5.5s", p->state);
             int cp = color_for_state(p->state);
             if (g_tui.has_colors) {
-                attron(COLOR_PAIR(cp) | (strcmp(p->state, "RUN") == 0 ? A_BOLD : 0));
+                attrset(COLOR_PAIR(cp) | (strcmp(p->state, "RUN") == 0 ? A_BOLD : 0));
+            } else if (strcmp(p->state, "RUN") == 0) {
+                attrset(A_BOLD);
             }
-            draw_str_clipped(y, st_x, split_x - 1 - st_x, p->state);
-            if (g_tui.has_colors) {
-                attroff(COLOR_PAIR(cp) | A_BOLD);
-            }
+            draw_str_clipped(y, st_x, split_x - 1 - st_x, st_buf);
+            attrset(A_NORMAL);
+        }
+
+        int mx = st_x + 5;
+        if (row_right[0] != '\0' && mx < split_x - 1) {
+            attrset(A_NORMAL);
+            draw_str_clipped(y, mx, split_x - 1 - mx, row_right);
         }
 
         /* Gantt row */
         char glabel[32];
         snprintf(glabel, sizeof(glabel), "P%-5d ", (int)p->pid);
-        draw_str_clipped(y, split_x + 2, cols - split_x - 3, glabel);
+        attrset(A_NORMAL);
+        draw_str_clipped(y, split_x + 2, right_w, glabel);
         int gx = split_x + 2 + (int)strlen(glabel);
         int gwidth = cols - 2 - gx;
         if (gwidth > 0) {
@@ -295,10 +460,11 @@ static void tui_render(void) {
             for (int c = 0; c < gwidth && (offset + c) < TUI_GANTT_COLS; c++) {
                 char gc = p->gantt[offset + c];
                 if (gc == '#' && g_tui.has_colors) {
-                    attron(COLOR_PAIR(CP_RUN) | A_BOLD);
+                    attrset(COLOR_PAIR(CP_RUN) | A_BOLD);
                     mvaddch(y, gx + c, '#');
-                    attroff(COLOR_PAIR(CP_RUN) | A_BOLD);
+                    attrset(A_NORMAL);
                 } else {
+                    attrset(A_NORMAL);
                     mvaddch(y, gx + c, gc);
                 }
             }
@@ -308,17 +474,13 @@ static void tui_render(void) {
     /* --- 3. Storage & Quarantine Bar --- */
     int storage_line = storage_top + 1;
     int storage_bot = storage_top + 2;
-    if (g_tui.has_colors) {
-        attron(COLOR_PAIR(CP_BORDER));
-    }
+    attrset(g_tui.has_colors ? COLOR_PAIR(CP_BORDER) : A_NORMAL);
     mvaddch(storage_line, 0, '|');
     mvaddch(storage_line, cols - 1, '|');
     mvaddch(storage_bot, 0, '+');
     draw_hline_box(storage_bot, 1, cols - 2, '-');
     mvaddch(storage_bot, cols - 1, '+');
-    if (g_tui.has_colors) {
-        attroff(COLOR_PAIR(CP_BORDER));
-    }
+    attrset(A_NORMAL);
 
     char bar[16];
     int filled = (g_tui.state.storage_used_pct + 5) / 10;
@@ -407,6 +569,79 @@ static void tui_render(void) {
         move(prompt_y, cur_x);
     }
 
+    if (g_tui.menu_page != MENU_NONE) {
+        size_t mcount = 0;
+        const char *mtitle = NULL;
+        const tui_menu_item_t *items = get_menu_items(g_tui.menu_page, &mcount, &mtitle);
+        if (items != NULL && mcount > 0 && rows >= 8 && cols >= 38) {
+            int box_w = cols - 8;
+            if (box_w > 56) {
+                box_w = 56;
+            }
+            int max_vis = rows - 6;
+            if (max_vis < 3) {
+                max_vis = 3;
+            }
+            int vis = ((int)mcount < max_vis) ? (int)mcount : max_vis;
+            int box_h = vis + 4;
+            int bx = (cols - box_w) / 2;
+            int by = (rows - box_h) / 2;
+            if (by < 1) {
+                by = 1;
+            }
+
+            for (int r = 0; r < box_h && (by + r) < rows; r++) {
+                mvhline(by + r, bx, ' ', box_w);
+            }
+
+            if (g_tui.has_colors) {
+                attron(COLOR_PAIR(CP_ACCENT));
+            }
+            mvaddch(by, bx, '+');
+            draw_hline_box(by, bx + 1, box_w - 2, '-');
+            mvaddch(by, bx + box_w - 1, '+');
+            draw_str_clipped(by, bx + 2, box_w - 4, mtitle);
+            for (int r = 1; r < box_h - 1; r++) {
+                mvaddch(by + r, bx, '|');
+                mvaddch(by + r, bx + box_w - 1, '|');
+            }
+            mvaddch(by + box_h - 1, bx, '+');
+            draw_hline_box(by + box_h - 1, bx + 1, box_w - 2, '-');
+            mvaddch(by + box_h - 1, bx + box_w - 1, '+');
+            if (g_tui.has_colors) {
+                attroff(COLOR_PAIR(CP_ACCENT));
+            }
+
+            size_t scroll_off = 0;
+            if ((int)g_tui.menu_sel >= vis) {
+                scroll_off = g_tui.menu_sel - (size_t)vis + 1;
+            }
+            for (int r = 0; r < vis && (scroll_off + (size_t)r) < mcount; r++) {
+                size_t idx = scroll_off + (size_t)r;
+                bool selected = (idx == g_tui.menu_sel);
+                char row_buf[128];
+                int key_num = (idx < 9) ? (int)(idx + 1) : 0;
+                snprintf(row_buf, sizeof(row_buf), "%c %d) %s", selected ? '>' : ' ', key_num,
+                         items[idx].label);
+                if (selected) {
+                    attron(A_REVERSE | A_BOLD);
+                }
+                draw_str_clipped(by + 1 + r, bx + 2, box_w - 4, row_buf);
+                if (selected) {
+                    attroff(A_REVERSE | A_BOLD);
+                }
+            }
+
+            attron(A_DIM);
+            draw_str_clipped(by + box_h - 2, bx + 2, box_w - 4,
+                             "Up/Down+Enter or 1-9 | Esc: close");
+            attroff(A_DIM);
+            curs_set(0);
+        }
+    } else {
+        curs_set(1);
+    }
+
     refresh();
     g_tui.state.dirty = false;
 }
@@ -421,6 +656,9 @@ void tui_init(bool start_enabled) {
     g_tui.initialized = true;
 
     if (start_enabled && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+        tui_state_append_output(
+            &g_tui.state,
+            "Haven Kernel ready. Press F3 (or type 'menu') for choices, or 'help' for commands.");
         start_ncurses();
         tui_render();
     }
@@ -536,6 +774,29 @@ static void load_history_into_input(int idx) {
     g_tui.cursor = g_tui.input_len;
 }
 
+static int activate_menu_item(size_t idx, char *line_out, size_t line_sz) {
+    size_t mcount = 0;
+    const char *mtitle = NULL;
+    const tui_menu_item_t *items = get_menu_items(g_tui.menu_page, &mcount, &mtitle);
+    if (items == NULL || idx >= mcount) {
+        return 0;
+    }
+    const tui_menu_item_t *it = &items[idx];
+    if (it->cmd != NULL) {
+        g_tui.menu_page = MENU_NONE;
+        g_tui.menu_sel = 0;
+        g_tui.state.dirty = true;
+        snprintf(line_out, line_sz, "%.*s", (int)(line_sz - 1), it->cmd);
+        tui_render();
+        return 1;
+    }
+    g_tui.menu_page = it->target;
+    g_tui.menu_sel = 0;
+    g_tui.state.dirty = true;
+    tui_render();
+    return 0;
+}
+
 int tui_poll_input(char *line_out, size_t line_sz) {
     if (!g_tui.active || g_tui.suspended) {
         return 0;
@@ -550,9 +811,78 @@ int tui_poll_input(char *line_out, size_t line_sz) {
             g_tui.state.dirty = true;
             continue;
         }
+        if (ch == 12) { /* Ctrl+L: full screen redraw */
+            clearok(curscr, TRUE);
+            g_tui.state.dirty = true;
+            tui_render();
+            continue;
+        }
+        if (ch == KEY_F(1)) {
+            g_tui.menu_page = MENU_NONE;
+            if (tui_capture_begin("help")) {
+                builtins_print_help();
+                tui_capture_end();
+            }
+            return 0;
+        }
         if (ch == KEY_F(2)) {
+            g_tui.menu_page = MENU_NONE;
             tui_set_enabled(false);
             return 0;
+        }
+        if (ch == KEY_F(3)) {
+            g_tui.menu_page = (g_tui.menu_page == MENU_NONE) ? MENU_MAIN : MENU_NONE;
+            g_tui.menu_sel = 0;
+            g_tui.state.dirty = true;
+            tui_render();
+            return 0;
+        }
+
+        if (g_tui.menu_page != MENU_NONE) {
+            size_t mcount = 0;
+            const char *mtitle = NULL;
+            (void)get_menu_items(g_tui.menu_page, &mcount, &mtitle);
+            if (ch == 27 || ch == 'q' || ch == '0') {
+                if (g_tui.menu_page != MENU_MAIN && ch != 27) {
+                    g_tui.menu_page = MENU_MAIN;
+                } else {
+                    g_tui.menu_page = MENU_NONE;
+                }
+                g_tui.menu_sel = 0;
+                g_tui.state.dirty = true;
+                tui_render();
+                return 0;
+            }
+            if (ch == KEY_UP || ch == 'k') {
+                if (mcount > 0) {
+                    g_tui.menu_sel = (g_tui.menu_sel == 0) ? (mcount - 1) : (g_tui.menu_sel - 1);
+                    g_tui.state.dirty = true;
+                }
+                continue;
+            }
+            if (ch == KEY_DOWN || ch == 'j') {
+                if (mcount > 0) {
+                    g_tui.menu_sel = (g_tui.menu_sel + 1) % mcount;
+                    g_tui.state.dirty = true;
+                }
+                continue;
+            }
+            if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+                if (activate_menu_item(g_tui.menu_sel, line_out, line_sz) == 1) {
+                    return 1;
+                }
+                continue;
+            }
+            if (ch >= '1' && ch <= '9') {
+                size_t pick = (size_t)(ch - '1');
+                if (pick < mcount) {
+                    if (activate_menu_item(pick, line_out, line_sz) == 1) {
+                        return 1;
+                    }
+                }
+                continue;
+            }
+            continue;
         }
         if (ch == 4 && g_tui.input_len == 0) { /* Ctrl+D on empty prompt */
             return -1;
@@ -743,6 +1073,7 @@ void tui_capture_end(void) {
         noecho();
         keypad(stdscr, TRUE);
         nodelay(stdscr, TRUE);
+        set_escdelay(50);
         curs_set(1);
     }
     tui_render();
@@ -756,4 +1087,14 @@ void tui_log_line(const char *line) {
     if (g_tui.active && !g_tui.suspended) {
         tui_render();
     }
+}
+
+void tui_open_menu(void) {
+    if (!g_tui.active || g_tui.suspended) {
+        return;
+    }
+    g_tui.menu_page = MENU_MAIN;
+    g_tui.menu_sel = 0;
+    g_tui.state.dirty = true;
+    tui_render();
 }

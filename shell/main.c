@@ -1,4 +1,5 @@
 #include "shell/builtins.h"
+#include "shell/bg_tasks.h"
 #include "shell/event_bus.h"
 #include "shell/executor.h"
 #include "shell/jobs.h"
@@ -217,7 +218,8 @@ static int process_command_line(const char *line, int last_status, bool interact
     if (tui_is_active()) {
         const char *first_cmd = pipeline.cmds[0].argv[0];
         bool is_tui_or_exit = (pipeline.cmd_count == 1 && !pipeline.background &&
-                               (strcmp(first_cmd, "tui") == 0 || strcmp(first_cmd, "exit") == 0));
+                               (strcmp(first_cmd, "tui") == 0 || strcmp(first_cmd, "exit") == 0 ||
+                                strcmp(first_cmd, "menu") == 0 || strcmp(first_cmd, "setup") == 0));
 
         if (is_tui_or_exit) {
             rc = executor_run(&pipeline, last_status, interactive);
@@ -295,7 +297,7 @@ int main(int argc, char **argv) {
     print_prompt(interactive);
 
     while (!builtins_should_exit(&exit_code)) {
-        if (stdin_eof && line_len == 0) {
+        if (stdin_eof && line_len == 0 && !bg_tasks_has_active()) {
             break;
         }
 
@@ -329,7 +331,7 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        struct pollfd pfds[5];
+        struct pollfd pfds[5 + (HAVEN_BG_TASKS_MAX * 2)];
         nfds_t nfds = 0;
         int in_idx = -1, sig_idx = -1, win_idx = -1, tmr_idx = -1, bus_idx = -1;
 
@@ -367,7 +369,14 @@ int main(int argc, char **argv) {
             nfds++;
         }
 
-        int timeout_ms = tui_is_active() ? 500 : -1;
+        size_t bg_start = (size_t)nfds;
+        int bg_slot_map[HAVEN_BG_TASKS_MAX * 2];
+        bool bg_is_evt[HAVEN_BG_TASKS_MAX * 2];
+        size_t bg_nfds =
+            bg_tasks_fill_pollfds(&pfds[bg_start], HAVEN_BG_TASKS_MAX * 2, bg_slot_map, bg_is_evt);
+        nfds += (nfds_t)bg_nfds;
+
+        int timeout_ms = (tui_is_active() || bg_nfds > 0) ? 500 : -1;
         int rc = poll(pfds, nfds, timeout_ms);
         if (rc < 0) {
             if (errno == EINTR) {
@@ -377,6 +386,10 @@ int main(int argc, char **argv) {
             }
             perror("poll");
             break;
+        }
+
+        if (bg_nfds > 0) {
+            bg_tasks_handle_poll_events(&pfds[bg_start], bg_nfds, bg_slot_map, bg_is_evt);
         }
 
         if (sig_idx >= 0 && (pfds[sig_idx].revents & POLLIN) != 0) {
@@ -454,6 +467,7 @@ int main(int argc, char **argv) {
 
     int final_code = builtins_should_exit(&exit_code) ? exit_code : last_status;
     tui_shutdown();
+    bg_tasks_shutdown();
     jobs_shutdown();
     sched_shutdown();
     event_bus_shutdown();

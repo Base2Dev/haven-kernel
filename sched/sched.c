@@ -141,13 +141,14 @@ static void emit_sched_event(const char *action, const sched_job_t *job) {
 
     int pid_val = (job != NULL) ? (int)job->info.pid : 0;
     uint64_t cpu_val = (job != NULL) ? job->info.cpu_ms : 0;
+    uint64_t wait_val = (job != NULL) ? job->info.waiting_ms : 0;
     uint64_t sw_val = (job != NULL) ? job->info.context_switches : g_sched.total_context_switches;
 
     snprintf(payload, sizeof(payload),
              "\"pid\":%d,\"algo\":\"%s\",\"queue\":%s,\"quantum_ms\":%u,"
-             "\"cpu_ms\":%" PRIu64 ",\"switches\":%" PRIu64,
+             "\"cpu_ms\":%" PRIu64 ",\"wait_ms\":%" PRIu64 ",\"switches\":%" PRIu64,
              pid_val, policy_algo_name(g_sched.policy.algo), qbuf, g_sched.policy.quantum_ms,
-             cpu_val, sw_val);
+             cpu_val, wait_val, sw_val);
     haven_emit_event(HAVEN_EVT_SCHED, action, payload);
 }
 
@@ -582,6 +583,148 @@ static void print_sched_stats(void) {
     }
 }
 
+static bool parse_pid_arg(const char *s, pid_t *out) {
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    char *endp = NULL;
+    long val = strtol(s, &endp, 10);
+    if (*endp != '\0' || val <= 0) {
+        return false;
+    }
+    *out = (pid_t)val;
+    return true;
+}
+
+static int sched_ctrl_pause(int argc, char **argv) {
+    pid_t pid = 0;
+    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
+        fprintf(stderr, "Usage: sched pause <pid>\n");
+        return -1;
+    }
+    int idx = find_job_by_pid(pid);
+    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+        return -1;
+    }
+    sched_job_t *job = &g_sched.jobs[idx];
+    if (job->info.state == HAVEN_PROC_STOPPED) {
+        printf("[sched] pid %d (%s) is already paused\n", (int)pid, job->info.name);
+        return 0;
+    }
+
+    uint64_t t_ms = now_ms();
+    if (g_sched.running_idx == idx) {
+        refresh_job_cpu(job);
+        if (send_group_signal(job, SIGSTOP) == 0) {
+            job->pending_sched_stops++;
+        }
+        g_sched.running_idx = -1;
+    } else {
+        if (t_ms > job->ready_since_ms) {
+            job->info.waiting_ms += (t_ms - job->ready_since_ms);
+        }
+        policy_remove(&g_sched.policy, idx);
+    }
+
+    job->initial_stop_pending = false;
+    job->info.state = HAVEN_PROC_STOPPED;
+    emit_proc_event("stop", job);
+    dispatch_next(t_ms);
+    sync_timer_arming();
+    printf("[sched] paused pid %d (%s)\n", (int)pid, job->info.name);
+    return 0;
+}
+
+static int sched_ctrl_resume(int argc, char **argv) {
+    pid_t pid = 0;
+    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
+        fprintf(stderr, "Usage: sched resume <pid>\n");
+        return -1;
+    }
+    int idx = find_job_by_pid(pid);
+    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+        return -1;
+    }
+    sched_job_t *job = &g_sched.jobs[idx];
+    if (job->info.state != HAVEN_PROC_STOPPED) {
+        printf("[sched] pid %d (%s) is already active\n", (int)pid, job->info.name);
+        return 0;
+    }
+
+    uint64_t t_ms = now_ms();
+    job->initial_stop_pending = false;
+    job->info.state = HAVEN_PROC_READY;
+    job->ready_since_ms = t_ms;
+    policy_enqueue(&g_sched.policy, g_sched.jobs, idx);
+    emit_proc_event("resume", job);
+    if (g_sched.running_idx < 0) {
+        dispatch_next(t_ms);
+    }
+    sync_timer_arming();
+    printf("[sched] resumed pid %d (%s)\n", (int)pid, job->info.name);
+    return 0;
+}
+
+static int sched_ctrl_prio(int argc, char **argv) {
+    pid_t pid = 0;
+    if (argc < 4 || !parse_pid_arg(argv[2], &pid)) {
+        fprintf(stderr, "Usage: sched prio <pid> <0-99>\n");
+        return -1;
+    }
+    char *endp = NULL;
+    long prio = strtol(argv[3], &endp, 10);
+    if (argv[3][0] == '\0' || *endp != '\0' || prio < 0 || prio > 99) {
+        fprintf(stderr, "sched: invalid priority '%s' (must be 0..99)\n", argv[3]);
+        return -1;
+    }
+
+    int idx = find_job_by_pid(pid);
+    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+        return -1;
+    }
+
+    sched_job_t *job = &g_sched.jobs[idx];
+    job->info.priority = (int)prio;
+    job->effective_prio = (int)prio;
+    policy_rebuild(&g_sched.policy, g_sched.jobs);
+    emit_proc_event("prio", job);
+
+    if (g_sched.running_idx >= 0 &&
+        policy_should_preempt(&g_sched.policy, g_sched.jobs, g_sched.running_idx)) {
+        uint64_t t_ms = now_ms();
+        preempt_running(t_ms);
+        dispatch_next(t_ms);
+    }
+    emit_sched_event("policy_change",
+                     (g_sched.running_idx >= 0) ? &g_sched.jobs[g_sched.running_idx] : NULL);
+    printf("[sched] pid %d (%s) priority -> %d\n", (int)pid, job->info.name, (int)prio);
+    return 0;
+}
+
+static int sched_ctrl_kill(int argc, char **argv) {
+    pid_t pid = 0;
+    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
+        fprintf(stderr, "Usage: sched kill <pid>\n");
+        return -1;
+    }
+    int idx = find_job_by_pid(pid);
+    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+        return -1;
+    }
+    sched_job_t *job = &g_sched.jobs[idx];
+    if (send_group_signal(job, SIGTERM) != 0 && errno != ESRCH) {
+        perror("kill");
+        return -1;
+    }
+    (void)send_group_signal(job, SIGCONT);
+    printf("[sched] sent SIGTERM to pid %d (%s)\n", (int)pid, job->info.name);
+    return 0;
+}
+
 int sched_cmd_control(int argc, char **argv) {
     if (!g_sched.initialized) {
         fprintf(stderr, "sched: not initialized\n");
@@ -590,7 +733,8 @@ int sched_cmd_control(int argc, char **argv) {
 
     if (argc < 2) {
         fprintf(stderr, "Usage: sched <set rr [ms] | set priority [--non-preemptive] "
-                        "[--no-aging] | set mlfq [ms] | show | stats>\n");
+                        "[--no-aging] | set mlfq [ms] | pause <pid> | resume <pid> | "
+                        "prio <pid> <0-99> | kill <pid> | show | stats>\n");
         return -1;
     }
 
@@ -601,6 +745,18 @@ int sched_cmd_control(int argc, char **argv) {
     if (strcmp(argv[1], "stats") == 0) {
         print_sched_stats();
         return 0;
+    }
+    if (strcmp(argv[1], "pause") == 0) {
+        return sched_ctrl_pause(argc, argv);
+    }
+    if (strcmp(argv[1], "resume") == 0) {
+        return sched_ctrl_resume(argc, argv);
+    }
+    if (strcmp(argv[1], "prio") == 0) {
+        return sched_ctrl_prio(argc, argv);
+    }
+    if (strcmp(argv[1], "kill") == 0) {
+        return sched_ctrl_kill(argc, argv);
     }
     if (strcmp(argv[1], "set") == 0) {
         if (argc < 3) {

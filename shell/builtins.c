@@ -1,4 +1,5 @@
 #include "shell/builtins.h"
+#include "shell/bg_tasks.h"
 #include "shell/jobs.h"
 #include "clean/clean.h"
 #include "sched/sched.h"
@@ -263,29 +264,314 @@ static int cmd_history(void) {
 }
 
 static int cmd_help(void) {
-    printf("Haven Kernel Shell — Built-in Commands\n"
-           "  Shell & Job Control:\n"
-           "    cd [dir]                   Change working directory\n"
-           "    jobs                       List active and stopped shell jobs\n"
-           "    fg [%%id]                   Move job to foreground\n"
-           "    bg [%%id]                   Continue stopped job in background\n"
-           "    kill [-SIG] <pid|%%id>     Send signal to process or job\n"
-           "    history                    Show command history\n"
-           "    tui [on|off|toggle]        Toggle ncurses TUI vs plain mode\n"
-           "    help                       Show this help message\n"
-           "    exit [code]                Exit Haven Kernel\n"
-           "  Scheduler (Dev B):\n"
-           "    run [-p <0-99>] <cmd...>   Launch job under Haven CPU scheduler\n"
-           "    sched set rr [ms]          Switch scheduler to Round Robin\n"
-           "    sched set priority [...]   Switch scheduler to Priority\n"
-           "    sched set mlfq [ms]        Switch scheduler to MLFQ\n"
-           "    sched show | stats         Inspect scheduler queue and metrics\n"
-           "  Safety & Storage:\n"
-           "    rm / mv                    Reversible delete/move via quarantine\n"
-           "    undo [--list | <id> | --purge [days]]\n"
-           "                               Restore or purge quarantined items\n"
-           "    smartclean [flags] [dir]   Analyze and safely clean storage\n");
+    printf("Haven Kernel — Quick Commands\n"
+           "  Storage Cleanup (runs in background):\n"
+           "    scan [dir|cache|downloads|tmp]   Preview reclaimable space safely\n"
+           "    clean [dir|cache|downloads|tmp]  Safely quarantine SAFE junk (omits OS/active)\n"
+           "    trash                            List quarantined files\n"
+           "    restore [id]                     Undo last cleanup/rm/mv\n"
+           "    purge [days]                     Permanently free quarantined space\n"
+           "  CPU Scheduler:\n"
+           "    run [-p 0-99] <cmd...>           Launch job under scheduler\n"
+           "    rr [ms] | prio | mlfq [ms]       Switch scheduling algorithm\n"
+           "    pause <pid> | resume <pid>       Pause / resume a scheduled job\n"
+           "    setprio <pid> <0-99>             Change a job's priority live\n"
+           "    queue | stats                    Show job queue / scheduler metrics\n"
+           "  Shell & TUI:\n"
+           "    demo [all|sched|clean|cpu|io] [ms]  Run long live showcase (default ~30s)\n"
+           "    menu / setup  (or F3)            Interactive choice-based menu\n"
+           "    cd, jobs, fg, bg, kill, rm, mv, history, tui [on|off], help, exit\n"
+           "  Advanced flags: smartclean --help, sched <set|show|stats>, undo --help\n");
     return 0;
+}
+
+void builtins_print_help(void) {
+    (void)cmd_help();
+}
+
+static bool resolve_clean_shortcut(const char *arg, char *out, size_t out_sz, bool *force_recent) {
+    const char *home = getenv("HOME");
+    if (arg == NULL || strcmp(arg, ".") == 0) {
+        snprintf(out, out_sz, ".");
+        return true;
+    }
+    if (strcmp(arg, "cache") == 0) {
+        if (home == NULL || home[0] == '\0') {
+            fprintf(stderr, "clean: HOME is not set\n");
+            return false;
+        }
+        snprintf(out, out_sz, "%s/.cache", home);
+        return true;
+    }
+    if (strcmp(arg, "downloads") == 0 || strcmp(arg, "dl") == 0) {
+        if (home == NULL || home[0] == '\0') {
+            fprintf(stderr, "clean: HOME is not set\n");
+            return false;
+        }
+        snprintf(out, out_sz, "%s/Downloads", home);
+        return true;
+    }
+    if (strcmp(arg, "tmp") == 0) {
+        snprintf(out, out_sz, "/tmp");
+        if (force_recent != NULL) {
+            *force_recent = true;
+        }
+        return true;
+    }
+    snprintf(out, out_sz, "%.*s", (int)(out_sz - 1), arg);
+    return true;
+}
+
+static int cmd_simple_clean(int argc, char **argv, bool apply_mode) {
+    const char *raw_target = NULL;
+    bool show_recent = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--recent") == 0 || strcmp(argv[i], "recent") == 0) {
+            show_recent = true;
+        } else if (raw_target == NULL) {
+            raw_target = argv[i];
+        } else {
+            fprintf(stderr, "Usage: %s [dir | cache | downloads | tmp] [recent]\n", argv[0]);
+            return 1;
+        }
+    }
+
+    char target_path[4096];
+    if (!resolve_clean_shortcut(raw_target, target_path, sizeof(target_path), &show_recent)) {
+        return 1;
+    }
+
+    char *sc_argv[10];
+    int sc_argc = 0;
+    sc_argv[sc_argc++] = "smartclean";
+    sc_argv[sc_argc++] = apply_mode ? "--apply" : "--dry-run";
+    if (apply_mode) {
+        sc_argv[sc_argc++] = "--yes";
+    }
+    sc_argv[sc_argc++] = "--summary";
+    sc_argv[sc_argc++] = "--no-refs";
+    if (show_recent) {
+        sc_argv[sc_argc++] = "--show-recent";
+    }
+    sc_argv[sc_argc++] = target_path;
+    sc_argv[sc_argc] = NULL;
+
+    char label[160];
+    snprintf(label, sizeof(label), "%s %s", apply_mode ? "clean" : "scan",
+             (raw_target != NULL) ? raw_target : ".");
+
+    if (tui_is_active() || isatty(STDIN_FILENO) != 0) {
+        return (bg_tasks_start_smartclean(label, sc_argc, sc_argv) == 0) ? 0 : 1;
+    }
+    return (smartclean_cmd_main(sc_argc, sc_argv) == 0) ? 0 : 1;
+}
+
+static long parse_clamped_long(const char *arg, long fallback, long min_v, long max_v) {
+    if (arg == NULL || arg[0] == '\0') {
+        return fallback;
+    }
+    char *endp = NULL;
+    long v = strtol(arg, &endp, 10);
+    if (*endp != '\0' || v <= 0) {
+        return fallback;
+    }
+    if (v < min_v) {
+        return min_v;
+    }
+    if (v > max_v) {
+        return max_v;
+    }
+    return v;
+}
+
+static int cmd_demo(int argc, char **argv) {
+    const char *mode = (argc >= 2) ? argv[1] : "all";
+    char exe_dir[4096] = {0};
+    ssize_t elen = readlink("/proc/self/exe", exe_dir, sizeof(exe_dir) - 1);
+    if (elen > 0) {
+        exe_dir[elen] = '\0';
+        char *sl = strrchr(exe_dir, '/');
+        if (sl != NULL) {
+            *sl = '\0';
+        }
+    } else {
+        snprintf(exe_dir, sizeof(exe_dir), "./build");
+    }
+
+    char cpu_bin[4096], io_bin[4096];
+    snprintf(cpu_bin, sizeof(cpu_bin), "%.*s/cpu_burn", (int)(sizeof(cpu_bin) - 16), exe_dir);
+    snprintf(io_bin, sizeof(io_bin), "%.*s/io_burn", (int)(sizeof(io_bin) - 16), exe_dir);
+    bool have_cpu = (access(cpu_bin, X_OK) == 0);
+    bool have_io = (access(io_bin, X_OK) == 0);
+
+    if (strcmp(mode, "cpu") == 0) {
+        long dur_ms = parse_clamped_long((argc >= 3) ? argv[2] : NULL, 30000L, 500L, 600000L);
+        char dur_buf[32];
+        snprintf(dur_buf, sizeof(dur_buf), "%ld", dur_ms);
+        if (have_cpu) {
+            char *rargv[] = {"run", "-p", "4", cpu_bin, dur_buf, NULL};
+            return (sched_cmd_run(5, rargv) == 0) ? 0 : 1;
+        }
+        char sleep_buf[32];
+        long sec = (dur_ms + 999L) / 1000L;
+        snprintf(sleep_buf, sizeof(sleep_buf), "%ld", sec);
+        char *rargv[] = {"run", "-p", "4", "sleep", sleep_buf, NULL};
+        return (sched_cmd_run(5, rargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(mode, "io") == 0) {
+        long rounds = parse_clamped_long((argc >= 3) ? argv[2] : NULL, 180L, 5L, 4000L);
+        char rnd_buf[32];
+        snprintf(rnd_buf, sizeof(rnd_buf), "%ld", rounds);
+        if (have_io) {
+            char *rargv[] = {"run", "-p", "1", io_bin, rnd_buf, "45", "110", NULL};
+            return (sched_cmd_run(7, rargv) == 0) ? 0 : 1;
+        }
+        char *rargv[] = {"run", "-p", "1", "sleep", "25", NULL};
+        return (sched_cmd_run(5, rargv) == 0) ? 0 : 1;
+    }
+
+    int rc = 0;
+    bool do_sched = (strcmp(mode, "sched") == 0 || strcmp(mode, "all") == 0);
+    bool do_clean = (strcmp(mode, "clean") == 0 || strcmp(mode, "all") == 0);
+    if (!do_sched && !do_clean) {
+        fprintf(stderr, "Usage: demo [all | sched | clean | cpu [ms] | io [rounds]] [ms]\n");
+        return 1;
+    }
+
+    if (do_sched) {
+        long dur_ms = parse_clamped_long((argc >= 3) ? argv[2] : NULL, 30000L, 1000L, 600000L);
+        long short_ms = dur_ms / 5L;
+        if (short_ms < 1000L) {
+            short_ms = 1000L;
+        }
+        long long_ms = dur_ms + dur_ms / 3L;
+        long io1_rounds = dur_ms / 160L;
+        long io2_rounds = dur_ms / 150L;
+        if (io1_rounds < 10L) {
+            io1_rounds = 10L;
+        }
+        if (io2_rounds < 10L) {
+            io2_rounds = 10L;
+        }
+
+        char short_buf[32], med_buf[32], long_buf[32], io1_buf[32], io2_buf[32];
+        snprintf(short_buf, sizeof(short_buf), "%ld", short_ms);
+        snprintf(med_buf, sizeof(med_buf), "%ld", dur_ms);
+        snprintf(long_buf, sizeof(long_buf), "%ld", long_ms);
+        snprintf(io1_buf, sizeof(io1_buf), "%ld", io1_rounds);
+        snprintf(io2_buf, sizeof(io2_buf), "%ld", io2_rounds);
+
+        char *mlfq_cmd[] = {"sched", "set", "mlfq", "80", NULL};
+        (void)sched_cmd_control(4, mlfq_cmd);
+        if (have_cpu && have_io) {
+            char *j1[] = {"run", "-p", "2", cpu_bin, short_buf, NULL};
+            char *j2[] = {"run", "-p", "5", cpu_bin, med_buf, NULL};
+            char *j3[] = {"run", "-p", "8", cpu_bin, long_buf, NULL};
+            char *j4[] = {"run", "-p", "1", io_bin, io1_buf, "45", "110", NULL};
+            char *j5[] = {"run", "-p", "3", io_bin, io2_buf, "60", "90", NULL};
+            (void)sched_cmd_run(5, j1);
+            (void)sched_cmd_run(5, j2);
+            (void)sched_cmd_run(5, j3);
+            (void)sched_cmd_run(7, j4);
+            (void)sched_cmd_run(7, j5);
+        } else {
+            char *j1[] = {"run", "-p", "4", "sleep", "20", NULL};
+            char *j2[] = {"run", "-p", "2", "sleep", "25", NULL};
+            (void)sched_cmd_run(5, j1);
+            (void)sched_cmd_run(5, j2);
+        }
+        printf("[demo] Running 5 processes (%lds-%lds). Try: queue | rr | prio | mlfq | "
+               "pause <pid> | resume <pid> | setprio <pid> <0-99> | kill <pid>\n",
+               short_ms / 1000L, long_ms / 1000L);
+    }
+    if (do_clean) {
+        if (bg_tasks_start_clean_demo() != 0) {
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+static int cmd_plain_menu(void) {
+    static const char *const labels[] = {
+        "Run Full Showcase Demo (dummy processes + smartclean)",
+        "Scan current folder (dry-run)",
+        "Scan Downloads (dry-run)",
+        "Scan Cache ~/.cache (dry-run)",
+        "Clean SAFE files in current folder",
+        "Clean SAFE files in Downloads",
+        "Clean SAFE caches (~/.cache)",
+        "Switch Scheduler -> Round Robin (100 ms)",
+        "Switch Scheduler -> Priority (Preemptive + Aging)",
+        "Switch Scheduler -> MLFQ (Base 60 ms)",
+        "Show Scheduler Stats",
+        "List Quarantined Files (trash)",
+        "Restore Latest Batch (restore)",
+        "Purge Quarantine Permanently (purge)",
+    };
+    printf("\n=== Haven Choice Menu ===\n");
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+        printf("  %2zu) %s\n", i + 1, labels[i]);
+    }
+    printf("   0) Cancel\nSelect [0-14]: ");
+    fflush(stdout);
+
+    char line[64];
+    if (fgets(line, sizeof(line), stdin) == NULL) {
+        return 0;
+    }
+    long pick = strtol(line, NULL, 10);
+    if (pick <= 0 || pick > 14) {
+        return 0;
+    }
+
+    char *demo_all[] = {"demo", "all", NULL};
+    char *scan_dot[] = {"scan", ".", NULL};
+    char *scan_dl[] = {"scan", "downloads", NULL};
+    char *scan_c[] = {"scan", "cache", NULL};
+    char *clean_dot[] = {"clean", ".", NULL};
+    char *clean_dl[] = {"clean", "downloads", NULL};
+    char *clean_c[] = {"clean", "cache", NULL};
+    char *rr_cmd[] = {"sched", "set", "rr", "100", NULL};
+    char *prio_cmd[] = {"sched", "set", "priority", NULL};
+    char *mlfq_cmd[] = {"sched", "set", "mlfq", "60", NULL};
+    char *stats_cmd[] = {"sched", "stats", NULL};
+    char *trash_cmd[] = {"undo", "--list", NULL};
+    char *rest_cmd[] = {"undo", NULL};
+    char *purge_cmd[] = {"undo", "--purge", "--all", NULL};
+
+    switch (pick) {
+    case 1:
+        return cmd_demo(2, demo_all);
+    case 2:
+        return cmd_simple_clean(2, scan_dot, false);
+    case 3:
+        return cmd_simple_clean(2, scan_dl, false);
+    case 4:
+        return cmd_simple_clean(2, scan_c, false);
+    case 5:
+        return cmd_simple_clean(2, clean_dot, true);
+    case 6:
+        return cmd_simple_clean(2, clean_dl, true);
+    case 7:
+        return cmd_simple_clean(2, clean_c, true);
+    case 8:
+        return (sched_cmd_control(4, rr_cmd) == 0) ? 0 : 1;
+    case 9:
+        return (sched_cmd_control(3, prio_cmd) == 0) ? 0 : 1;
+    case 10:
+        return (sched_cmd_control(4, mlfq_cmd) == 0) ? 0 : 1;
+    case 11:
+        return (sched_cmd_control(2, stats_cmd) == 0) ? 0 : 1;
+    case 12:
+        return (builtin_undo(2, trash_cmd) == 0) ? 0 : 1;
+    case 13:
+        return (builtin_undo(1, rest_cmd) == 0) ? 0 : 1;
+    case 14:
+        return (builtin_undo(3, purge_cmd) == 0) ? 0 : 1;
+    default:
+        return 0;
+    }
 }
 
 bool builtins_is_builtin(const char *cmd_name) {
@@ -293,8 +579,11 @@ bool builtins_is_builtin(const char *cmd_name) {
         return false;
     }
     static const char *const names[] = {
-        "cd",  "exit", "jobs",  "fg",         "bg", "kill", "history", "help",
-        "tui", "run",  "sched", "smartclean", "rm", "mv",   "undo",    "redo",
+        "cd",    "exit",    "jobs",  "fg",         "bg",       "kill", "history", "help",
+        "tui",   "run",     "sched", "smartclean", "rm",       "mv",   "undo",    "redo",
+        "scan",    "clean", "rr",      "prio", "priority", "mlfq", "stats",
+        "queue",   "pause", "resume",  "setprio", "trash", "restore", "purge",
+        "menu",    "setup", "demo",
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (strcmp(cmd_name, names[i]) == 0) {
@@ -371,6 +660,76 @@ int builtins_run(int argc, char **argv, int last_status) {
     }
     if (strcmp(name, "redo") == 0) {
         return (builtin_redo(argc, argv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "scan") == 0) {
+        return cmd_simple_clean(argc, argv, false);
+    }
+    if (strcmp(name, "clean") == 0) {
+        return cmd_simple_clean(argc, argv, true);
+    }
+    if (strcmp(name, "rr") == 0) {
+        char *sargv[5] = {"sched", "set", "rr", (argc >= 2) ? argv[1] : NULL, NULL};
+        int sargc = (argc >= 2) ? 4 : 3;
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "prio") == 0 || strcmp(name, "priority") == 0) {
+        char *sargv[6] = {
+            "sched", "set", "priority", (argc >= 2) ? argv[1] : NULL, (argc >= 3) ? argv[2] : NULL,
+            NULL};
+        int sargc = 3 + ((argc >= 2) ? 1 : 0) + ((argc >= 3) ? 1 : 0);
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "mlfq") == 0) {
+        char *sargv[5] = {"sched", "set", "mlfq", (argc >= 2) ? argv[1] : NULL, NULL};
+        int sargc = (argc >= 2) ? 4 : 3;
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "stats") == 0) {
+        char *sargv[3] = {"sched", "stats", NULL};
+        return (sched_cmd_control(2, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "queue") == 0) {
+        char *sargv[3] = {"sched", "show", NULL};
+        return (sched_cmd_control(2, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "pause") == 0) {
+        char *sargv[4] = {"sched", "pause", (argc >= 2) ? argv[1] : NULL, NULL};
+        int sargc = (argc >= 2) ? 3 : 2;
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "resume") == 0) {
+        char *sargv[4] = {"sched", "resume", (argc >= 2) ? argv[1] : NULL, NULL};
+        int sargc = (argc >= 2) ? 3 : 2;
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "setprio") == 0) {
+        char *sargv[5] = {"sched", "prio", (argc >= 2) ? argv[1] : NULL,
+                          (argc >= 3) ? argv[2] : NULL, NULL};
+        int sargc = 2 + ((argc >= 2) ? 1 : 0) + ((argc >= 3) ? 1 : 0);
+        return (sched_cmd_control(sargc, sargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "trash") == 0) {
+        char *uargv[3] = {"undo", "--list", NULL};
+        return (builtin_undo(2, uargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "restore") == 0) {
+        char *uargv[3] = {"undo", (argc >= 2) ? argv[1] : NULL, NULL};
+        int uargc = (argc >= 2) ? 2 : 1;
+        return (builtin_undo(uargc, uargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "purge") == 0) {
+        char *uargv[4] = {"undo", "--purge", (argc >= 2) ? argv[1] : "--all", NULL};
+        return (builtin_undo(3, uargv) == 0) ? 0 : 1;
+    }
+    if (strcmp(name, "menu") == 0 || strcmp(name, "setup") == 0) {
+        if (tui_is_active()) {
+            tui_open_menu();
+            return 0;
+        }
+        return cmd_plain_menu();
+    }
+    if (strcmp(name, "demo") == 0) {
+        return cmd_demo(argc, argv);
     }
     return 127;
 }

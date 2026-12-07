@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Haven Kernel Live Telemetry</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-name">Haven Kernel</span>
+        <span id="conn-badge" class="conn-badge conn-waiting" role="status" aria-live="polite">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="conn-text">Connecting to event stream</span>
+        </span>
+      </div>
+      <div class="topbar-right">
+        <span id="algo-pill" class="algo-pill font-mono">RR 100ms</span>
+        <button id="theme-toggle" class="btn-secondary" type="button" aria-label="Toggle color theme">
+          Light mode
+        </button>
+        <button id="clear-btn" class="btn-secondary" type="button">
+          Clear feed
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section id="conn-banner" class="notice-banner" hidden>
+        <p id="conn-banner-msg" class="notice-text"></p>
+      </section>
+
+      <section class="kpi-strip" aria-label="Kernel summary metrics">
+        <div class="kpi-cell">
+          <span class="kpi-label">Active Scheduler</span>
+          <span id="kpi-algo" class="kpi-value font-mono">RR</span>
+          <span id="kpi-sched-sub" class="kpi-sub font-mono">100 ms quantum, 0 switches</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Wait and Turnaround</span>
+          <span id="kpi-latency" class="kpi-value font-mono">--</span>
+          <span id="kpi-latency-sub" class="kpi-sub font-mono">Waiting for completed jobs</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Host Storage</span>
+          <span id="kpi-storage" class="kpi-value font-mono">--</span>
+          <span id="kpi-storage-sub" class="kpi-sub font-mono">Checking filesystem</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Quarantine Vault</span>
+          <span id="kpi-quarantine" class="kpi-value font-mono">0 items</span>
+          <span id="kpi-quarantine-sub" class="kpi-sub font-mono">0 B reversible</span>
+        </div>
+      </section>
+
+      <section class="cockpit-grid">
+        <div class="cockpit-primary">
+          <section class="panel" aria-labelledby="sched-heading">
+            <div class="panel-head">
+              <h2 id="sched-heading" class="panel-title">CPU Scheduler Queue</h2>
+              <span id="queue-summary" class="panel-meta font-mono">Ready queue: []</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>PID</th>
+                    <th>Command</th>
+                    <th>Prio</th>
+                    <th>State</th>
+                    <th class="num">CPU</th>
+                    <th class="num">Wait</th>
+                    <th class="num">Turnaround</th>
+                  </tr>
+                </thead>
+                <tbody id="jobs-tbody">
+                  <tr class="empty-row">
+                    <td colspan="7">Loading kernel telemetry...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="gantt-heading">
+            <div class="panel-head">
+              <h2 id="gantt-heading" class="panel-title">30-Second CPU Gantt Timeline</h2>
+              <span class="panel-meta">Green = running, Amber = waiting</span>
+            </div>
+            <div id="gantt-container" class="gantt-list">
+              <p class="empty-state">Timeline populates as processes are dispatched.</p>
+            </div>
+          </section>
+        </div>
+
+        <div class="cockpit-secondary">
+          <section class="panel" aria-labelledby="clean-heading">
+            <div class="panel-head panel-head-wrap">
+              <h2 id="clean-heading" class="panel-title">SmartClean and Quarantine</h2>
+              <div class="filter-group" role="group" aria-label="Filter SmartClean risk tier">
+                <button class="filter-btn is-active" type="button" data-tier="ALL">All</button>
+                <button class="filter-btn" type="button" data-tier="SAFE">Safe</button>
+                <button class="filter-btn" type="button" data-tier="CAUTION">Caution</button>
+                <button class="filter-btn" type="button" data-tier="SENSITIVE">Sensitive</button>
+                <button class="filter-btn" type="button" data-tier="BLOCKED">Blocked</button>
+              </div>
+            </div>
+            <div id="clean-list" class="clean-list">
+              <p class="empty-state">
+                No SmartClean scans streamed yet. Run <code>scan</code>, <code>clean</code>, or
+                <code>demo clean</code> in Haven.
+              </p>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="events-heading">
+            <div class="panel-head">
+              <h2 id="events-heading" class="panel-title">Live Event Stream</h2>
+              <button id="pause-btn" class="btn-secondary btn-compact" type="button">
+                Pause feed
+              </button>
+            </div>
+            <div id="event-feed" class="event-feed font-mono" aria-live="off">
+              <p class="empty-state">Waiting for JSON events from /tmp/haven.sock...</p>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

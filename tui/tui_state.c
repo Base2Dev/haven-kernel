@@ -99,6 +99,22 @@ static const char *map_proc_state(haven_proc_state_t s) {
     }
 }
 
+static void refresh_storage_pct(tui_state_t *st) {
+    const char *home = getenv("HOME");
+    const char *fs_path = (home != NULL && home[0] != '\0') ? home : ".";
+    struct statvfs sv;
+    if (statvfs(fs_path, &sv) == 0 && sv.f_blocks > 0) {
+        uint64_t total = (uint64_t)sv.f_blocks;
+        uint64_t avail = (uint64_t)sv.f_bavail;
+        uint64_t used = (total >= avail) ? (total - avail) : 0;
+        int pct = (int)((used * 100ULL) / total);
+        if (pct != st->storage_used_pct) {
+            st->storage_used_pct = pct;
+            st->dirty = true;
+        }
+    }
+}
+
 void tui_state_seed_initial(tui_state_t *st) {
     /* One-time initial snapshot at startup; afterwards updates come strictly from events */
     haven_job_info_t jobs[HAVEN_MAX_JOBS];
@@ -111,6 +127,8 @@ void tui_state_seed_initial(tui_state_t *st) {
             snprintf(p->state, sizeof(p->state), "%s", map_proc_state(jobs[i].state));
             p->cpu_ms = jobs[i].cpu_ms;
             p->waiting_ms = jobs[i].waiting_ms;
+            p->turnaround_ms = jobs[i].turnaround_ms;
+            p->switches = jobs[i].context_switches;
             if (jobs[i].state == HAVEN_PROC_RUNNING) {
                 st->running_pid = jobs[i].pid;
             }
@@ -133,15 +151,7 @@ void tui_state_seed_initial(tui_state_t *st) {
         }
     }
 
-    const char *home = getenv("HOME");
-    const char *fs_path = (home != NULL && home[0] != '\0') ? home : ".";
-    struct statvfs sv;
-    if (statvfs(fs_path, &sv) == 0 && sv.f_blocks > 0) {
-        uint64_t total = (uint64_t)sv.f_blocks;
-        uint64_t avail = (uint64_t)sv.f_bavail;
-        uint64_t used = (total >= avail) ? (total - avail) : 0;
-        st->storage_used_pct = (int)((used * 100ULL) / total);
-    }
+    refresh_storage_pct(st);
     st->dirty = true;
 }
 
@@ -168,6 +178,7 @@ void tui_state_advance_time(tui_state_t *st, time_t now_sec) {
         }
         gantt_shift_left(p, delta, fill);
     }
+    refresh_storage_pct(st);
     st->dirty = true;
 }
 
@@ -291,6 +302,10 @@ void tui_state_apply_event(tui_state_t *st, const char *json_line) {
                 if (json_get_u64(json_line, "cpu_ms", &cpu_ms)) {
                     p->cpu_ms = cpu_ms;
                 }
+                uint64_t wait_ms = 0;
+                if (json_get_u64(json_line, "wait_ms", &wait_ms)) {
+                    p->waiting_ms = wait_ms;
+                }
                 if (strcmp(action, "dispatch") == 0) {
                     /* Mark previous running proc as READY unless it already completed */
                     if (st->running_pid > 0 && st->running_pid != p->pid) {
@@ -301,6 +316,7 @@ void tui_state_apply_event(tui_state_t *st, const char *json_line) {
                     }
                     snprintf(p->state, sizeof(p->state), "RUN");
                     st->running_pid = p->pid;
+                    p->switches++;
                     p->gantt[TUI_GANTT_COLS - 1] = '#';
                 } else if (strcmp(action, "preempt") == 0) {
                     snprintf(p->state, sizeof(p->state), "READY");
@@ -346,6 +362,9 @@ void tui_state_apply_event(tui_state_t *st, const char *json_line) {
                 if (json_get_u64(json_line, "waiting_ms", &val)) {
                     p->waiting_ms = val;
                 }
+                if (json_get_u64(json_line, "turnaround_ms", &val)) {
+                    p->turnaround_ms = val;
+                }
                 if (strcmp(action, "spawn") == 0) {
                     p->gantt[TUI_GANTT_COLS - 1] = '.';
                 } else if (strcmp(action, "exit") == 0) {
@@ -373,6 +392,7 @@ void tui_state_apply_event(tui_state_t *st, const char *json_line) {
                 st->quarantine_items--;
             }
         }
+        refresh_storage_pct(st);
         st->dirty = true;
     }
 }

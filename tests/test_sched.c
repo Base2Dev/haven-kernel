@@ -214,6 +214,53 @@ int main(void) {
     }
     run_event_loop_until_done(timer_fd, false);
 
+    /* 7. Live job controls: sched pause / resume / prio / kill */
+    char *ctrl_j1[] = {"run", "-p", "6", "./build/cpu_burn", "4000", NULL};
+    char *ctrl_j2[] = {"run", "-p", "8", "./build/cpu_burn", "4000", NULL};
+    assert(sched_cmd_run(5, ctrl_j1) == 0);
+    assert(sched_cmd_run(5, ctrl_j2) == 0);
+    for (int i = 0; i < 4; i++) {
+        if (poll(&pfd_sig, 1, 15) > 0) {
+            drain_sigchld_pipe();
+        }
+    }
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    pid_t cpid1 = done_jobs[n_done - 2].pid;
+    pid_t cpid2 = done_jobs[n_done - 1].pid;
+    char pid1_str[16], pid2_str[16];
+    snprintf(pid1_str, sizeof(pid1_str), "%d", (int)cpid1);
+    snprintf(pid2_str, sizeof(pid2_str), "%d", (int)cpid2);
+
+    char *pause_cmd[] = {"sched", "pause", pid1_str, NULL};
+    assert(sched_cmd_control(3, pause_cmd) == 0);
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    bool saw_stopped = false;
+    for (size_t i = 0; i < n_done; i++) {
+        if (done_jobs[i].pid == cpid1) {
+            assert(done_jobs[i].state == HAVEN_PROC_STOPPED);
+            saw_stopped = true;
+        }
+    }
+    assert(saw_stopped);
+
+    char *prio_cmd[] = {"sched", "prio", pid2_str, "1", NULL};
+    assert(sched_cmd_control(4, prio_cmd) == 0);
+    n_done = sched_get_jobs(done_jobs, HAVEN_MAX_JOBS);
+    for (size_t i = 0; i < n_done; i++) {
+        if (done_jobs[i].pid == cpid2) {
+            assert(done_jobs[i].priority == 1);
+        }
+    }
+
+    char *resume_cmd[] = {"sched", "resume", pid1_str, NULL};
+    assert(sched_cmd_control(3, resume_cmd) == 0);
+
+    char *kill1_cmd[] = {"sched", "kill", pid1_str, NULL};
+    char *kill2_cmd[] = {"sched", "kill", pid2_str, NULL};
+    assert(sched_cmd_control(3, kill1_cmd) == 0);
+    assert(sched_cmd_control(3, kill2_cmd) == 0);
+    run_event_loop_until_done(timer_fd, false);
+
     /* Confirm no zombie children remain */
     assert(waitpid(-1, NULL, WNOHANG) <= 0);
 

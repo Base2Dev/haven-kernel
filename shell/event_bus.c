@@ -30,6 +30,7 @@
 typedef struct {
     int listen_fd;
     int clients[EVENT_BUS_MAX_CLIENTS];
+    int child_pipe_fd;
     char sock_path[HAVEN_MAX_PATH];
     unsigned long seq;
     bool initialized;
@@ -40,6 +41,7 @@ typedef struct {
 
 static event_bus_ctx_t g_bus = {
     .listen_fd = -1,
+    .child_pipe_fd = -1,
     .seq = 0,
     .initialized = false,
     .mirror_stderr = false,
@@ -238,9 +240,62 @@ void event_bus_shutdown(void) {
         }
     }
     g_bus.sock_path[0] = '\0';
+    g_bus.child_pipe_fd = -1;
     g_bus.sink_fn = NULL;
     g_bus.sink_userdata = NULL;
     g_bus.initialized = false;
+}
+
+void event_bus_set_child_pipe(int write_fd) {
+    /* Child must not close or unlink the parent's socket/client descriptors on exit */
+    g_bus.listen_fd = -1;
+    for (int i = 0; i < EVENT_BUS_MAX_CLIENTS; i++) {
+        g_bus.clients[i] = -1;
+    }
+    g_bus.sock_path[0] = '\0';
+    g_bus.initialized = false;
+    g_bus.mirror_stderr = false;
+    g_bus.sink_fn = NULL;
+    g_bus.sink_userdata = NULL;
+    g_bus.child_pipe_fd = write_fd;
+}
+
+static void broadcast_line(const char *line, size_t len) {
+    if (g_bus.mirror_stderr) {
+        (void)fwrite(line, 1, len, stderr);
+    }
+    if (g_bus.sink_fn != NULL) {
+        g_bus.sink_fn(line, g_bus.sink_userdata);
+    }
+    if (g_bus.initialized) {
+        for (int i = 0; i < EVENT_BUS_MAX_CLIENTS; i++) {
+            if (g_bus.clients[i] >= 0) {
+                bool dead = false;
+                send_line_to_fd(g_bus.clients[i], line, len, &dead);
+                if (dead) {
+                    close(g_bus.clients[i]);
+                    g_bus.clients[i] = -1;
+                }
+            }
+        }
+    }
+}
+
+void event_bus_forward_json_line(const char *json_line) {
+    if (json_line == NULL || json_line[0] == '\0') {
+        return;
+    }
+    char line[4096];
+    size_t len = strlen(json_line);
+    if (len >= sizeof(line) - 1) {
+        len = sizeof(line) - 2;
+    }
+    memcpy(line, json_line, len);
+    if (len == 0 || line[len - 1] != '\n') {
+        line[len++] = '\n';
+    }
+    line[len] = '\0';
+    broadcast_line(line, len);
 }
 
 size_t haven_json_escape(char *dst, size_t dst_sz, const char *src) {
@@ -302,22 +357,20 @@ void haven_emit_event(const char *type, const char *action, const char *json_pay
     }
     size_t len = ((size_t)n < sizeof(line)) ? (size_t)n : (sizeof(line) - 1);
 
-    if (g_bus.mirror_stderr) {
-        (void)fwrite(line, 1, len, stderr);
-    }
-    if (g_bus.sink_fn != NULL) {
-        g_bus.sink_fn(line, g_bus.sink_userdata);
-    }
-    if (g_bus.initialized) {
-        for (int i = 0; i < EVENT_BUS_MAX_CLIENTS; i++) {
-            if (g_bus.clients[i] >= 0) {
-                bool dead = false;
-                send_line_to_fd(g_bus.clients[i], line, len, &dead);
-                if (dead) {
-                    close(g_bus.clients[i]);
-                    g_bus.clients[i] = -1;
-                }
+    if (g_bus.child_pipe_fd >= 0) {
+        size_t sent = 0;
+        while (sent < len) {
+            ssize_t w = write(g_bus.child_pipe_fd, line + sent, len - sent);
+            if (w > 0) {
+                sent += (size_t)w;
+            } else if (w < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
             }
         }
+        return;
     }
+
+    broadcast_line(line, len);
 }

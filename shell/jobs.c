@@ -1,4 +1,5 @@
 #include "shell/jobs.h"
+#include "shell/bg_tasks.h"
 #include "shell/event_bus.h"
 #include "sched/sched.h"
 #include "tui/tui.h"
@@ -223,7 +224,7 @@ void jobs_drain_sigchld(void) {
         if (pid <= 0) {
             break;
         }
-        if (!handle_shell_proc_change(pid, status)) {
+        if (!handle_shell_proc_change(pid, status) && !bg_tasks_on_pid_exit(pid, status)) {
             sched_on_proc_state_change(pid, status);
         }
     }
@@ -493,6 +494,9 @@ int jobs_send_signal(const char *target, int sig) {
     if (kill((pid_t)pid, sig) != 0) {
         perror("kill");
         return -1;
+    }
+    if (sig == SIGTERM || sig == SIGHUP || sig == SIGINT) {
+        (void)kill((pid_t)pid, SIGCONT);
     }
     return 0;
 }

@@ -19,7 +19,7 @@ typedef struct {
     char *path;
 } proc_open_entry_t;
 
-typedef struct {
+typedef struct clean_proc_index {
     proc_open_entry_t *items;
     size_t count;
     size_t cap;
@@ -181,6 +181,32 @@ static bool lookup_proc_open_index(const proc_open_index_t *idx, dev_t dev, ino_
         }
     }
     return false;
+}
+
+clean_proc_index_t *clean_proc_index_create(void) {
+    clean_proc_index_t *idx = calloc(1, sizeof(*idx));
+    if (idx == NULL) {
+        return NULL;
+    }
+    build_proc_open_index(idx);
+    return idx;
+}
+
+bool clean_proc_index_lookup(const clean_proc_index_t *idx, dev_t dev, ino_t ino,
+                             const char *real_path, pid_t *pid_out, char *comm_out,
+                             size_t comm_sz) {
+    if (idx == NULL) {
+        return false;
+    }
+    return lookup_proc_open_index(idx, dev, ino, real_path, pid_out, comm_out, comm_sz);
+}
+
+void clean_proc_index_free(clean_proc_index_t *idx) {
+    if (idx == NULL) {
+        return;
+    }
+    free_proc_open_index(idx);
+    free(idx);
 }
 
 bool clean_is_file_in_use(dev_t dev, ino_t ino, const char *real_path, pid_t *pid_out,

@@ -59,4 +59,7 @@ void tui_capture_end(void);
 /* Appends a single status/notice line directly to the TUI output pane. */
 void tui_log_line(const char *line);
 
+/* Opens the interactive choice-based setup menu overlay inside the TUI. */
+void tui_open_menu(void);
+
 #endif /* HAVEN_TUI_H */

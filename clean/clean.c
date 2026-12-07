@@ -65,6 +65,7 @@ static void print_usage(void) {
            "  --stale-days <N>      Access-age threshold for stale files (default: %d)\n"
            "  --max-depth <N>       Maximum directory traversal depth\n"
            "  --no-refs             Skip scanning shell startup files for references\n"
+           "  --summary             Print compact top-items summary + category totals\n"
            "  --help                Show this help\n",
            CLEAN_DEFAULT_THRESHOLD, CLEAN_DEFAULT_STALE_DAYS);
 }
@@ -108,6 +109,8 @@ static int parse_args(int argc, char **argv, clean_opts_t *opts) {
             opts->assume_yes = true;
         } else if (strcmp(argv[i], "--no-refs") == 0) {
             opts->scan_refs = false;
+        } else if (strcmp(argv[i], "--summary") == 0) {
+            opts->summary_only = true;
         } else if (strcmp(argv[i], "--help") == 0) {
             print_usage();
             return 1;
@@ -154,8 +157,9 @@ static void print_report(const clean_ctx_t *ctx, clean_entry_t **sorted, size_t 
     printf("%-10s %-40s %-10s %-10s %-10s %-5s %-10s %s\n", "CATEGORY", "FILE", "SIZE", "AGE",
            "LAST USED", "SCORE", "RISK", "WHY / IMPACT");
 
+    size_t max_rows = ctx->opts.summary_only ? 10 : visible_count;
     clean_age_band_t last_band = CLEAN_AGE_BAND_COUNT;
-    for (size_t i = 0; i < visible_count; i++) {
+    for (size_t i = 0; i < visible_count && i < max_rows; i++) {
         const clean_entry_t *e = sorted[i];
         if (e->age_band != last_band) {
             last_band = e->age_band;
@@ -167,6 +171,9 @@ static void print_report(const clean_ctx_t *ctx, clean_entry_t **sorted, size_t 
         clean_format_duration(e->last_used_sec, lu_buf, sizeof(lu_buf));
         printf("%-10s %-40s %-10s %-10s %-10s %-5d %-10s %s\n", clean_category_name(e->category),
                e->path, sz_buf, age_buf, lu_buf, e->score, clean_tier_name(e->tier), e->reason);
+    }
+    if (visible_count > max_rows) {
+        printf("  ... and %zu more item(s) omitted (--summary)\n", visible_count - max_rows);
     }
 
     printf("\nReclaimable Space by Category (excluding BLOCKED):\n");
@@ -267,7 +274,8 @@ static bool read_line_with_timeout(char *buf, size_t buf_sz, int timeout_ms) {
     }
 }
 
-static bool toctou_recheck_safe(const clean_entry_t *e, char *skip_reason, size_t reason_sz) {
+static bool toctou_recheck_safe(const clean_entry_t *e, const clean_proc_index_t *pidx,
+                                char *skip_reason, size_t reason_sz) {
     struct stat st;
     if (lstat(e->path, &st) != 0) {
         snprintf(skip_reason, reason_sz, "File disappeared before cleanup (%s)", strerror(errno));
@@ -280,7 +288,11 @@ static bool toctou_recheck_safe(const clean_entry_t *e, char *skip_reason, size_
     }
     pid_t pid = 0;
     char comm[64];
-    if (clean_is_file_in_use(st.st_dev, st.st_ino, e->real_path, &pid, comm, sizeof(comm))) {
+    bool in_use = (pidx != NULL) ? clean_proc_index_lookup(pidx, st.st_dev, st.st_ino, e->real_path,
+                                                           &pid, comm, sizeof(comm))
+                                 : clean_is_file_in_use(st.st_dev, st.st_ino, e->real_path, &pid,
+                                                        comm, sizeof(comm));
+    if (in_use) {
         snprintf(skip_reason, reason_sz, "TOCTOU check failed: now in use by %d (%s)", (int)pid,
                  comm);
         return false;
@@ -453,6 +465,7 @@ static int run_apply_flow(clean_ctx_t *ctx) {
     char batch_id[64];
     snprintf(batch_id, sizeof(batch_id), "smartclean_%lld", (long long)ctx->now_sec);
 
+    clean_proc_index_t *pidx = clean_proc_index_create();
     size_t moved = 0;
     size_t skipped = 0;
     for (size_t i = 0; i < ctx->entry_count; i++) {
@@ -461,7 +474,7 @@ static int run_apply_flow(clean_ctx_t *ctx) {
             continue;
         }
         char skip_reason[256];
-        if (!toctou_recheck_safe(e, skip_reason, sizeof(skip_reason))) {
+        if (!toctou_recheck_safe(e, pidx, skip_reason, sizeof(skip_reason))) {
             printf("  [SKIPPED] %s: %s\n", e->path, skip_reason);
             emit_clean_file_event("skipped", e, skip_reason);
             skipped++;
@@ -480,6 +493,7 @@ static int run_apply_flow(clean_ctx_t *ctx) {
         emit_clean_file_event("quarantined", e, NULL);
         moved++;
     }
+    clean_proc_index_free(pidx);
 
     printf("\nSmartClean complete: %zu quarantined (batch %s), %zu skipped.\n", moved, batch_id,
            skipped);
@@ -532,7 +546,9 @@ int smartclean_cmd_main(int argc, char **argv) {
             ctx.category_bytes[e->category] += e->size;
         }
         visible[vis_count++] = e;
-        emit_clean_file_event("scan_result", e, NULL);
+        if (!ctx.opts.summary_only || vis_count <= 20) {
+            emit_clean_file_event("scan_result", e, NULL);
+        }
     }
 
     qsort(visible, vis_count, sizeof(*visible), cmp_report_order);

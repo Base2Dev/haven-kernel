@@ -33,4 +33,10 @@ void event_bus_set_sink(haven_event_sink_fn fn, void *userdata);
 /* Closes all client sockets, removes /tmp/haven.sock, and resets state. */
 void event_bus_shutdown(void);
 
+/* Redirects haven_emit_event() in a forked background worker child to `write_fd`. */
+void event_bus_set_child_pipe(int write_fd);
+
+/* Forwards a pre-formatted JSON event line from a background worker to TUI + socket clients. */
+void event_bus_forward_json_line(const char *json_line);
+
 #endif /* HAVEN_SHELL_EVENT_BUS_H */

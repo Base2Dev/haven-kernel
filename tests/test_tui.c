@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -159,6 +160,18 @@ static void test_interactive_ncurses_pty(void) {
     struct winsize ws = {.ws_row = 28, .ws_col = 90, .ws_xpixel = 0, .ws_ypixel = 0};
     assert(ioctl(master, TIOCSWINSZ, &ws) == 0);
 
+    char bg_root_tpl[] = "/tmp/haven_tui_bg_XXXXXX";
+    char *bg_root = mkdtemp(bg_root_tpl);
+    assert(bg_root != NULL);
+    char bg_q_tpl[] = "/tmp/haven_tui_q_XXXXXX";
+    char *bg_q = mkdtemp(bg_q_tpl);
+    assert(bg_q != NULL);
+    char bg_tmp[512];
+    snprintf(bg_tmp, sizeof(bg_tmp), "%s/stale.tmp", bg_root);
+    int bfd = open(bg_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(bfd >= 0 && write(bfd, "junk", 4) == 4);
+    close(bfd);
+
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
@@ -173,6 +186,7 @@ static void test_interactive_ncurses_pty(void) {
         close(master);
         setenv("TERM", "xterm-256color", 1);
         setenv("HAVEN_NO_SOCK", "1", 1);
+        setenv("HAVEN_QUARANTINE_DIR", bg_q, 1);
         execl("./build/haven", "haven", NULL);
         _exit(127);
     }
@@ -214,6 +228,55 @@ static void test_interactive_ncurses_pty(void) {
     write_str(master, "\x18"); /* Ctrl+X */
     assert(pty_drain_until(master, &acc, "haven:/tmp>", 3000));
 
+    /* Simple scheduler commands inside TUI */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "mlfq 70\n");
+    assert(pty_drain_until(master, &acc, "MLFQ", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "stats\n");
+    assert(pty_drain_until(master, &acc, "Scheduler Statistics", 3000));
+
+    /* Background scan & clean inside TUI without freezing */
+    char cmd_buf[640];
+    acc.len = 0;
+    acc.data[0] = '\0';
+    snprintf(cmd_buf, sizeof(cmd_buf), "clean %s recent\n", bg_root);
+    write_str(master, cmd_buf);
+    assert(pty_drain_until(master, &acc, "SmartClean complete:", 4000));
+    assert(pty_drain_until(master, &acc, "[bg] Done:", 4000));
+
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "restore\n");
+    assert(pty_drain_until(master, &acc, "Restored:", 3000));
+
+    /* Choice-based setup menu via 'menu': open -> pick 8 (Scheduler) -> pick 2 (RR 60ms) */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "menu\n");
+    assert(pty_drain_until(master, &acc, "Haven Setup & Actions", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "8");
+    assert(pty_drain_until(master, &acc, "Choose Scheduler Policy", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "2");
+    assert(pty_drain_until(master, &acc, "switched to rr (quantum=60 ms)", 3000));
+
+    /* Showcase demo via 'demo all': dummy CPU+IO processes + background SmartClean sandbox */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "demo all\n");
+    assert(pty_drain_until(master, &acc, "cpu_burn", 4000));
+    assert(pty_drain_until(master, &acc, "[bg] Done: demo clean", 5000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "purge\n");
+    assert(pty_drain_until(master, &acc, "Purged", 3000));
+
     /* Toggle to plain mode via `tui off`, verify plain prompt, then `tui on`, then `exit` */
     acc.len = 0;
     acc.data[0] = '\0';
@@ -244,6 +307,12 @@ static void test_interactive_ncurses_pty(void) {
     }
     assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
     close(master);
+
+    unlink(bg_tmp);
+    rmdir(bg_root);
+    char rm_cmd[600];
+    snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", bg_q);
+    (void)system(rm_cmd);
 
     printf("  [PASS] Interactive ncurses PTY (panels, SIGWINCH, tui off/on, clean exit)\n");
 }

@@ -81,6 +81,7 @@ typedef struct {
     bool include_sensitive;
     bool assume_yes;
     bool scan_refs;
+    bool summary_only;
     int threshold;
     int stale_days;
     int max_depth;
@@ -116,8 +117,14 @@ void clean_format_bytes(uint64_t bytes, char *buf, size_t buf_sz);
 bool clean_is_protected_root(const char *real_path);
 
 /* clean_impact.c */
+typedef struct clean_proc_index clean_proc_index_t;
+
 void clean_run_impact_checks(clean_ctx_t *ctx);
 bool clean_is_file_in_use(dev_t dev, ino_t ino, const char *real_path, pid_t *pid_out,
                           char *comm_out, size_t comm_sz);
+clean_proc_index_t *clean_proc_index_create(void);
+bool clean_proc_index_lookup(const clean_proc_index_t *idx, dev_t dev, ino_t ino,
+                             const char *real_path, pid_t *pid_out, char *comm_out, size_t comm_sz);
+void clean_proc_index_free(clean_proc_index_t *idx);
 
 #endif /* HAVEN_CLEAN_INTERNAL_H */

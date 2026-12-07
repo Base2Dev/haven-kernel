@@ -80,14 +80,14 @@ clean:
 
 # NOTE: do not name a variable SHELL -- make uses that name for its own purposes.
 HAVEN_SRCS := shell/main.c shell/parser.c shell/executor.c shell/jobs.c shell/builtins.c \
-              shell/event_bus.c
+              shell/event_bus.c shell/bg_tasks.c
 UNDO_SRCS  := undo/quarantine.c undo/undo_cmds.c
 TUI_SRCS   := tui/tui.c tui/tui_state.c
 HAVEN_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(HAVEN_SRCS))
 UNDO_OBJS  := $(patsubst %.c,$(BUILD_DIR)/%.o,$(UNDO_SRCS))
 TUI_OBJS   := $(patsubst %.c,$(BUILD_DIR)/%.o,$(TUI_SRCS))
 
-.PHONY: standalone-shell test-shell-parser test-undo test-tui run-shell
+.PHONY: standalone-shell test-shell-parser test-undo test-tui run-shell run-dash
 
 # Builds the full shell linked with Dev B's REAL sched/ and clean/ modules and Dev A's undo/ + tui/.
 standalone-shell: $(HAVEN_OBJS) $(UNDO_OBJS) $(TUI_OBJS) $(SCHED_OBJS) $(CLEAN_OBJS)
@@ -95,6 +95,9 @@ standalone-shell: $(HAVEN_OBJS) $(UNDO_OBJS) $(TUI_OBJS) $(SCHED_OBJS) $(CLEAN_O
 
 run-shell: standalone-shell tools
 	./$(BUILD_DIR)/haven
+
+run-dash:
+	python3 dash/server.py --port 8080
 
 # Parser unit test: parser.c only, no OS interaction.
 test-shell-parser: $(BUILD_DIR)/shell/parser.o $(BUILD_DIR)/tests/test_shell_parser.o
