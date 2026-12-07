@@ -102,28 +102,95 @@ static void print_prompt(bool interactive) {
     if (!interactive || tui_is_active()) {
         return;
     }
-    printf("haven> ");
+    char prompt[128];
+    builtins_format_prompt(prompt, sizeof(prompt));
+    printf("%s", prompt);
     fflush(stdout);
 }
 
-static bool needs_interactive_tty(const haven_pipeline_t *p) {
-    if (p->cmd_count == 1 && !p->background && builtins_is_builtin(p->cmds[0].argv[0])) {
-        const char *name = p->cmds[0].argv[0];
-        if (strcmp(name, "smartclean") == 0 || strcmp(name, "fg") == 0) {
+static const char *cmd_basename(const char *path) {
+    if (path == NULL) {
+        return "";
+    }
+    const char *slash = strrchr(path, '/');
+    return (slash != NULL) ? slash + 1 : path;
+}
+
+static bool has_stdin_redir(const haven_cmd_t *cmd) {
+    for (int i = 0; i < cmd->redir_count; i++) {
+        if (cmd->redirs[i].type == REDIR_IN) {
             return true;
         }
-        if (strcmp(name, "undo") == 0) {
-            /* `undo --list`, `--purge`, `--help` never prompt; restore might prompt on collision */
-            if (p->cmds[0].argc < 2 || (strcmp(p->cmds[0].argv[1], "--list") != 0 &&
-                                        strcmp(p->cmds[0].argv[1], "-l") != 0 &&
-                                        strcmp(p->cmds[0].argv[1], "--purge") != 0 &&
-                                        strcmp(p->cmds[0].argv[1], "--help") != 0)) {
-                return true;
+    }
+    return false;
+}
+
+static bool is_interactive_external_cmd(const char *name) {
+    static const char *const interactive_cmds[] = {
+        "vi",   "vim",    "nvim",    "nano", "emacs", "less",    "more",  "man",   "top",  "htop",
+        "btop", "watch",  "gdb",     "lldb", "ssh",   "sudo",    "su",    "bash",  "sh",   "zsh",
+        "fish", "python", "python3", "node", "irb",   "sqlite3", "clear", "reset", "tmux", "screen",
+    };
+    for (size_t i = 0; i < sizeof(interactive_cmds) / sizeof(interactive_cmds[0]); i++) {
+        if (strcmp(name, interactive_cmds[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_stdin_filter_cmd(const char *name) {
+    static const char *const filters[] = {
+        "cat", "grep", "sort", "wc", "tr", "sed", "awk", "head", "tail", "tee",
+    };
+    for (size_t i = 0; i < sizeof(filters) / sizeof(filters[0]); i++) {
+        if (strcmp(name, filters[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool needs_interactive_tty(const haven_pipeline_t *p) {
+    if (p->background) {
+        return false;
+    }
+    if (p->cmd_count == 1 && builtins_is_builtin(p->cmds[0].argv[0])) {
+        const char *name = p->cmds[0].argv[0];
+        if (strcmp(name, "fg") == 0) {
+            return true;
+        }
+        if (strcmp(name, "smartclean") == 0) {
+            bool has_apply = false;
+            bool has_yes = false;
+            for (int i = 1; i < p->cmds[0].argc; i++) {
+                if (strcmp(p->cmds[0].argv[i], "--apply") == 0) {
+                    has_apply = true;
+                } else if (strcmp(p->cmds[0].argv[i], "--yes") == 0) {
+                    has_yes = true;
+                }
             }
+            return has_apply && !has_yes;
         }
         return false;
     }
-    return !p->background;
+
+    for (int i = 0; i < p->cmd_count; i++) {
+        const char *base = cmd_basename(p->cmds[i].argv[0]);
+        if (is_interactive_external_cmd(base)) {
+            return true;
+        }
+    }
+
+    /* Bare `cat` (with no file args and no `<` redirect) reads interactive keyboard stdin */
+    if (p->cmd_count == 1 && p->cmds[0].argc == 1 && !has_stdin_redir(&p->cmds[0])) {
+        const char *base = cmd_basename(p->cmds[0].argv[0]);
+        if (is_stdin_filter_cmd(base)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 static int process_command_line(const char *line, int last_status, bool interactive) {
@@ -155,7 +222,9 @@ static int process_command_line(const char *line, int last_status, bool interact
         if (is_tui_or_exit) {
             rc = executor_run(&pipeline, last_status, interactive);
         } else if (needs_interactive_tty(&pipeline)) {
-            bool wait_key = (strcmp(first_cmd, "undo") != 0);
+            /* Pause for Enter only after smartclean --apply report; editors/pagers return at once
+             */
+            bool wait_key = (strcmp(first_cmd, "smartclean") == 0);
             tui_suspend();
             rc = executor_run(&pipeline, last_status, interactive);
             tui_resume(wait_key);

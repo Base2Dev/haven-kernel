@@ -194,11 +194,31 @@ static void test_interactive_ncurses_pty(void) {
     write_str(master, "sched set rr 90\n");
     assert(pty_drain_until(master, &acc, "switched to rr", 3000));
 
+    /* Run `ls` inside TUI and verify items appear in the TUI output panel without suspending */
+    write_str(master, "ls\n");
+    assert(pty_drain_until(master, &acc, "shell", 3000));
+
+    /* Verify `cd /tmp` updates the prompt inside the TUI to show `/tmp>` */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "cd /tmp\n");
+    assert(pty_drain_until(master, &acc, "/tmp>", 3000));
+
+    /* Verify `nano` exits back to TUI immediately on Ctrl+X without pausing for Enter */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "nano /tmp/haven_test_nano_noop.txt\n");
+    assert(pty_drain_until(master, &acc, "GNU nano", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "\x18"); /* Ctrl+X */
+    assert(pty_drain_until(master, &acc, "haven:/tmp>", 3000));
+
     /* Toggle to plain mode via `tui off`, verify plain prompt, then `tui on`, then `exit` */
     acc.len = 0;
     acc.data[0] = '\0';
     write_str(master, "tui off\n");
-    assert(pty_drain_until(master, &acc, "haven> ", 3000));
+    assert(pty_drain_until(master, &acc, "haven:/tmp> ", 3000));
     acc.len = 0;
     acc.data[0] = '\0';
     write_str(master, "tui on\n");

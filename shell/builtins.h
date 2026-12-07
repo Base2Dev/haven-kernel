@@ -37,4 +37,7 @@ void builtins_history_free(void);
 /* Returns true if the `exit` builtin requested shell termination. */
 bool builtins_should_exit(int *exit_code_out);
 
+/* Formats the shell prompt showing the current working directory (e.g. "haven:~/test> "). */
+void builtins_format_prompt(char *out, size_t out_sz);
+
 #endif /* HAVEN_SHELL_BUILTINS_H */

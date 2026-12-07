@@ -84,6 +84,56 @@ bool builtins_should_exit(int *exit_code_out) {
     return g_exit_requested;
 }
 
+void builtins_format_prompt(char *out, size_t out_sz) {
+    if (out == NULL || out_sz == 0) {
+        return;
+    }
+    char cwd[4096];
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        snprintf(out, out_sz, "haven> ");
+        return;
+    }
+
+    const char *home = getenv("HOME");
+    char display[4096];
+    if (home != NULL && home[0] != '\0') {
+        size_t hlen = strlen(home);
+        if (strcmp(cwd, home) == 0) {
+            snprintf(display, sizeof(display), "~");
+        } else if (strncmp(cwd, home, hlen) == 0 && cwd[hlen] == '/') {
+            snprintf(display, sizeof(display), "~%s", cwd + hlen);
+        } else {
+            snprintf(display, sizeof(display), "%s", cwd);
+        }
+    } else {
+        snprintf(display, sizeof(display), "%s", cwd);
+    }
+
+    size_t dlen = strlen(display);
+    if (dlen <= 28) {
+        snprintf(out, out_sz, "haven:%s> ", display);
+        return;
+    }
+
+    /* Keep the last two path components when path is deep so current dir is always clear */
+    const char *tail = display + dlen;
+    int slashes = 0;
+    while (tail > display) {
+        tail--;
+        if (*tail == '/') {
+            slashes++;
+            if (slashes == 2) {
+                break;
+            }
+        }
+    }
+    if (slashes < 2 || strlen(tail) > 28) {
+        const char *last = strrchr(display, '/');
+        tail = (last != NULL) ? last : display;
+    }
+    snprintf(out, out_sz, "haven:...%s> ", tail);
+}
+
 static int cmd_cd(int argc, char **argv) {
     const char *target = NULL;
     bool print_dir = false;

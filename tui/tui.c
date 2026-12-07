@@ -381,8 +381,9 @@ static void tui_render(void) {
         }
     }
 
-    /* Prompt line */
-    const char *prompt_prefix = "haven> ";
+    /* Prompt line showing current working directory */
+    char prompt_prefix[128];
+    builtins_format_prompt(prompt_prefix, sizeof(prompt_prefix));
     int plen = (int)strlen(prompt_prefix);
     if (g_tui.has_colors) {
         attron(COLOR_PAIR(CP_ACCENT) | A_BOLD);
@@ -711,17 +712,39 @@ void tui_capture_end(void) {
     g_tui.saved_stderr = -1;
 
     int fd = fileno(g_tui.cap_file);
-    if (lseek(fd, 0, SEEK_SET) == 0) {
-        char buf[16384];
-        ssize_t r = read(fd, buf, sizeof(buf) - 1);
-        if (r > 0) {
-            buf[r] = '\0';
-            tui_state_append_output(&g_tui.state, buf);
+    off_t fsize = lseek(fd, 0, SEEK_END);
+    if (fsize > 0 && lseek(fd, 0, SEEK_SET) == 0) {
+        size_t to_read = (fsize > 262144) ? 262144 : (size_t)fsize;
+        char *buf = malloc(to_read + 1);
+        if (buf != NULL) {
+            size_t total = 0;
+            while (total < to_read) {
+                ssize_t r = read(fd, buf + total, to_read - total);
+                if (r <= 0) {
+                    break;
+                }
+                total += (size_t)r;
+            }
+            buf[total] = '\0';
+            if (total > 0) {
+                tui_state_append_output(&g_tui.state, buf);
+            }
+            free(buf);
         }
     }
     fclose(g_tui.cap_file);
     g_tui.cap_file = NULL;
     g_tui.capturing = false;
+
+    /* External foreground commands restore shell_tmodes on exit; re-apply ncurses modes */
+    if (g_tui.active && !g_tui.suspended) {
+        reset_prog_mode();
+        cbreak();
+        noecho();
+        keypad(stdscr, TRUE);
+        nodelay(stdscr, TRUE);
+        curs_set(1);
+    }
     tui_render();
 }
 

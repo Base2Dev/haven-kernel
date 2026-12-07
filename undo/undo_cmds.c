@@ -377,8 +377,8 @@ static int prepare_restore_destination(const char *orig_dst, const char *qid, ch
     struct stat st;
     if (lstat(final_dst, &st) == 0) {
         const char *nonint = getenv("HAVEN_UNDO_NONINTERACTIVE");
-        bool interactive =
-            (isatty(STDIN_FILENO) != 0) && (nonint == NULL || strcmp(nonint, "1") != 0);
+        bool interactive = (isatty(STDIN_FILENO) != 0) && (isatty(STDOUT_FILENO) != 0) &&
+                           (nonint == NULL || strcmp(nonint, "1") != 0);
         if (interactive) {
             printf("undo: destination '%s' already exists.\n"
                    "  [s] Restore with suffix, [o] Overwrite (quarantine existing), [c] Cancel "
