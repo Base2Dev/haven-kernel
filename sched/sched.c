@@ -596,18 +596,59 @@ static bool parse_pid_arg(const char *s, pid_t *out) {
     return true;
 }
 
+static int find_Running_or_ready_idx(bool prefer_latest) {
+    if (!prefer_latest && g_sched.running_idx >= 0) {
+        return g_sched.running_idx;
+    }
+    int best = -1;
+    uint64_t best_arr = 0;
+    for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+        const sched_job_t *j = &g_sched.jobs[i];
+        if (!j->active) {
+            continue;
+        }
+        if (j->info.state == HAVEN_PROC_RUNNING || j->info.state == HAVEN_PROC_READY) {
+            if (!prefer_latest) {
+                return i;
+            }
+            if (best < 0 || j->info.arrival_ms >= best_arr) {
+                best = i;
+                best_arr = j->info.arrival_ms;
+            }
+        }
+    }
+    return best;
+}
+
 static int sched_ctrl_pause(int argc, char **argv) {
-    pid_t pid = 0;
-    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
-        fprintf(stderr, "Usage: sched pause <pid>\n");
-        return -1;
+    int idx = -1;
+    if (argc < 3 || strcmp(argv[2], "running") == 0 || strcmp(argv[2], "active") == 0) {
+        idx = find_Running_or_ready_idx(false);
+        if (idx < 0) {
+            printf("[sched] no running or ready job to pause (run 'demo sched' first)\n");
+            return 0;
+        }
+    } else if (strcmp(argv[2], "latest") == 0) {
+        idx = find_Running_or_ready_idx(true);
+        if (idx < 0) {
+            printf("[sched] no running or ready job to pause (run 'demo sched' first)\n");
+            return 0;
+        }
+    } else {
+        pid_t pid = 0;
+        if (!parse_pid_arg(argv[2], &pid)) {
+            fprintf(stderr, "Usage: sched pause [pid | running | latest]\n");
+            return -1;
+        }
+        idx = find_job_by_pid(pid);
+        if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+            fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+            return -1;
+        }
     }
-    int idx = find_job_by_pid(pid);
-    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
-        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
-        return -1;
-    }
+
     sched_job_t *job = &g_sched.jobs[idx];
+    pid_t pid = job->info.pid;
     if (job->info.state == HAVEN_PROC_STOPPED) {
         printf("[sched] pid %d (%s) is already paused\n", (int)pid, job->info.name);
         return 0;
@@ -636,41 +677,82 @@ static int sched_ctrl_pause(int argc, char **argv) {
     return 0;
 }
 
-static int sched_ctrl_resume(int argc, char **argv) {
-    pid_t pid = 0;
-    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
-        fprintf(stderr, "Usage: sched resume <pid>\n");
-        return -1;
-    }
-    int idx = find_job_by_pid(pid);
-    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
-        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
-        return -1;
-    }
+static void resume_single_idx(int idx, uint64_t t_ms) {
     sched_job_t *job = &g_sched.jobs[idx];
-    if (job->info.state != HAVEN_PROC_STOPPED) {
-        printf("[sched] pid %d (%s) is already active\n", (int)pid, job->info.name);
-        return 0;
-    }
-
-    uint64_t t_ms = now_ms();
     job->initial_stop_pending = false;
     job->info.state = HAVEN_PROC_READY;
     job->ready_since_ms = t_ms;
     policy_enqueue(&g_sched.policy, g_sched.jobs, idx);
     emit_proc_event("resume", job);
+    printf("[sched] resumed pid %d (%s)\n", (int)job->info.pid, job->info.name);
+}
+
+static int sched_ctrl_resume(int argc, char **argv) {
+    uint64_t t_ms = now_ms();
+    if (argc >= 3 && strcmp(argv[2], "all") == 0) {
+        int resumed = 0;
+        for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+            if (g_sched.jobs[i].active && g_sched.jobs[i].info.state == HAVEN_PROC_STOPPED) {
+                resume_single_idx(i, t_ms);
+                resumed++;
+            }
+        }
+        if (resumed == 0) {
+            printf("[sched] no paused jobs to resume\n");
+            return 0;
+        }
+        if (g_sched.running_idx < 0) {
+            dispatch_next(t_ms);
+        }
+        sync_timer_arming();
+        return 0;
+    }
+
+    int idx = -1;
+    if (argc < 3 || strcmp(argv[2], "latest") == 0) {
+        uint64_t best_arr = 0;
+        for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+            if (g_sched.jobs[i].active && g_sched.jobs[i].info.state == HAVEN_PROC_STOPPED) {
+                if (idx < 0 || g_sched.jobs[i].info.arrival_ms >= best_arr) {
+                    idx = i;
+                    best_arr = g_sched.jobs[i].info.arrival_ms;
+                }
+            }
+        }
+        if (idx < 0) {
+            printf("[sched] no paused job to resume\n");
+            return 0;
+        }
+    } else {
+        pid_t pid = 0;
+        if (!parse_pid_arg(argv[2], &pid)) {
+            fprintf(stderr, "Usage: sched resume [pid | all]\n");
+            return -1;
+        }
+        idx = find_job_by_pid(pid);
+        if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+            fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+            return -1;
+        }
+    }
+
+    sched_job_t *job = &g_sched.jobs[idx];
+    if (job->info.state != HAVEN_PROC_STOPPED) {
+        printf("[sched] pid %d (%s) is already active\n", (int)job->info.pid, job->info.name);
+        return 0;
+    }
+
+    resume_single_idx(idx, t_ms);
     if (g_sched.running_idx < 0) {
         dispatch_next(t_ms);
     }
     sync_timer_arming();
-    printf("[sched] resumed pid %d (%s)\n", (int)pid, job->info.name);
     return 0;
 }
 
 static int sched_ctrl_prio(int argc, char **argv) {
-    pid_t pid = 0;
-    if (argc < 4 || !parse_pid_arg(argv[2], &pid)) {
-        fprintf(stderr, "Usage: sched prio <pid> <0-99>\n");
+    if (argc < 4) {
+        fprintf(stderr, "Usage: sched prio <pid | lowest | running> <0-99>\n");
         return -1;
     }
     char *endp = NULL;
@@ -680,10 +762,37 @@ static int sched_ctrl_prio(int argc, char **argv) {
         return -1;
     }
 
-    int idx = find_job_by_pid(pid);
-    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
-        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
-        return -1;
+    int idx = -1;
+    if (strcmp(argv[2], "lowest") == 0) {
+        int worst_prio = -1;
+        for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+            const sched_job_t *j = &g_sched.jobs[i];
+            if (j->active && j->info.state != HAVEN_PROC_DONE && j->info.priority > worst_prio) {
+                worst_prio = j->info.priority;
+                idx = i;
+            }
+        }
+        if (idx < 0) {
+            printf("[sched] no active job to reprioritize (run 'demo sched' first)\n");
+            return 0;
+        }
+    } else if (strcmp(argv[2], "running") == 0) {
+        idx = find_Running_or_ready_idx(false);
+        if (idx < 0) {
+            printf("[sched] no active job to reprioritize (run 'demo sched' first)\n");
+            return 0;
+        }
+    } else {
+        pid_t pid = 0;
+        if (!parse_pid_arg(argv[2], &pid)) {
+            fprintf(stderr, "Usage: sched prio <pid | lowest | running> <0-99>\n");
+            return -1;
+        }
+        idx = find_job_by_pid(pid);
+        if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+            fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+            return -1;
+        }
     }
 
     sched_job_t *job = &g_sched.jobs[idx];
@@ -700,28 +809,65 @@ static int sched_ctrl_prio(int argc, char **argv) {
     }
     emit_sched_event("policy_change",
                      (g_sched.running_idx >= 0) ? &g_sched.jobs[g_sched.running_idx] : NULL);
-    printf("[sched] pid %d (%s) priority -> %d\n", (int)pid, job->info.name, (int)prio);
+    printf("[sched] pid %d (%s) priority -> %d\n", (int)job->info.pid, job->info.name, (int)prio);
     return 0;
 }
 
 static int sched_ctrl_kill(int argc, char **argv) {
-    pid_t pid = 0;
-    if (argc < 3 || !parse_pid_arg(argv[2], &pid)) {
-        fprintf(stderr, "Usage: sched kill <pid>\n");
-        return -1;
+    if (argc >= 3 && strcmp(argv[2], "all") == 0) {
+        int killed = 0;
+        for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+            sched_job_t *j = &g_sched.jobs[i];
+            if (j->active && j->info.state != HAVEN_PROC_DONE) {
+                (void)send_group_signal(j, SIGTERM);
+                (void)send_group_signal(j, SIGCONT);
+                killed++;
+            }
+        }
+        if (killed == 0) {
+            printf("[sched] no active jobs to terminate\n");
+        } else {
+            printf("[sched] sent SIGTERM to %d scheduled job(s)\n", killed);
+        }
+        return 0;
     }
-    int idx = find_job_by_pid(pid);
-    if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
-        fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
-        return -1;
+
+    int idx = -1;
+    if (argc < 3 || strcmp(argv[2], "latest") == 0) {
+        uint64_t best_arr = 0;
+        for (int i = 0; i < HAVEN_MAX_JOBS; i++) {
+            const sched_job_t *j = &g_sched.jobs[i];
+            if (j->active && j->info.state != HAVEN_PROC_DONE) {
+                if (idx < 0 || j->info.arrival_ms >= best_arr) {
+                    idx = i;
+                    best_arr = j->info.arrival_ms;
+                }
+            }
+        }
+        if (idx < 0) {
+            printf("[sched] no active job to terminate\n");
+            return 0;
+        }
+    } else {
+        pid_t pid = 0;
+        if (!parse_pid_arg(argv[2], &pid)) {
+            fprintf(stderr, "Usage: sched kill [pid | latest | all]\n");
+            return -1;
+        }
+        idx = find_job_by_pid(pid);
+        if (idx < 0 || g_sched.jobs[idx].info.state == HAVEN_PROC_DONE) {
+            fprintf(stderr, "sched: no active job with pid %d\n", (int)pid);
+            return -1;
+        }
     }
+
     sched_job_t *job = &g_sched.jobs[idx];
     if (send_group_signal(job, SIGTERM) != 0 && errno != ESRCH) {
         perror("kill");
         return -1;
     }
     (void)send_group_signal(job, SIGCONT);
-    printf("[sched] sent SIGTERM to pid %d (%s)\n", (int)pid, job->info.name);
+    printf("[sched] sent SIGTERM to pid %d (%s)\n", (int)job->info.pid, job->info.name);
     return 0;
 }
 

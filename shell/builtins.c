@@ -1,18 +1,26 @@
 #include "shell/builtins.h"
 #include "shell/bg_tasks.h"
+#include "shell/executor.h"
 #include "shell/jobs.h"
+#include "shell/parser.h"
 #include "clean/clean.h"
 #include "sched/sched.h"
 #include "tui/tui.h"
 #include "undo/undo.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /*
@@ -274,11 +282,12 @@ static int cmd_help(void) {
            "  CPU Scheduler:\n"
            "    run [-p 0-99] <cmd...>           Launch job under scheduler\n"
            "    rr [ms] | prio | mlfq [ms]       Switch scheduling algorithm\n"
-           "    pause <pid> | resume <pid>       Pause / resume a scheduled job\n"
-           "    setprio <pid> <0-99>             Change a job's priority live\n"
+           "    pause [pid] | resume [pid|all]   Pause / resume scheduled job(s)\n"
+           "    setprio <pid|lowest> <0-99>      Change a job's priority live\n"
            "    queue | stats                    Show job queue / scheduler metrics\n"
-           "  Shell & TUI:\n"
-           "    demo [all|sched|clean|cpu|io] [ms]  Run long live showcase (default ~30s)\n"
+           "  Shell, TUI & Web Dashboard:\n"
+           "    demo [all|shell|sched|clean|undo|cpu|io]  Showcase any module live\n"
+           "    dash                             Start / check Web Dashboard (:8080)\n"
            "    menu / setup  (or F3)            Interactive choice-based menu\n"
            "    cd, jobs, fg, bg, kill, rm, mv, history, tui [on|off], help, exit\n"
            "  Advanced flags: smartclean --help, sched <set|show|stats>, undo --help\n");
@@ -366,6 +375,174 @@ static int cmd_simple_clean(int argc, char **argv, bool apply_mode) {
     return (smartclean_cmd_main(sc_argc, sc_argv) == 0) ? 0 : 1;
 }
 
+static int run_showcase_line(const char *cmd_str) {
+    printf("  $ %s\n", cmd_str);
+    fflush(stdout);
+    haven_pipeline_t pl;
+    char err[256];
+    if (parser_parse(cmd_str, 0, &pl, err, sizeof(err)) != 0) {
+        fprintf(stderr, "haven: %s\n", err);
+        return 1;
+    }
+    int rc = 0;
+    if (pl.cmd_count > 0) {
+        rc = executor_run(&pl, 0, false);
+    }
+    parser_free_pipeline(&pl);
+    fflush(stdout);
+    return rc;
+}
+
+static int run_redir_demo(void) {
+    const char *path = "/tmp/haven_redir_demo.txt";
+    printf("[demo redir] I/O Redirection (> truncate, >> append, < stdin):\n");
+    (void)run_showcase_line("echo \"line 1: written via > redirect\" > /tmp/haven_redir_demo.txt");
+    (void)run_showcase_line("echo \"line 2: appended via >> redirect\" >> /tmp/haven_redir_demo.txt");
+    (void)run_showcase_line("wc -l < /tmp/haven_redir_demo.txt");
+    (void)run_showcase_line("cat < /tmp/haven_redir_demo.txt");
+    unlink(path);
+    return 0;
+}
+
+static int run_shell_demo(void) {
+    printf("=== Shell Engine Showcase (Parser, Pipes, Redirection, Job Control) ===\n");
+    printf("[1/3] Multi-stage POSIX pipeline (fork + pipe + dup2 + execvp):\n");
+    (void)run_showcase_line(
+        "printf \"scheduler\\nquarantine\\nsmartclean\\npipeline\\n\" | sort | tr a-z A-Z");
+
+    printf("[2/3] File descriptor redirection (>, >>, <):\n");
+    (void)run_redir_demo();
+
+    printf("[3/3] Background process groups (&, jobs, SIGSTOP, bg, SIGTERM):\n");
+    (void)run_showcase_line("sleep 15 &");
+    (void)run_showcase_line("jobs");
+    (void)run_showcase_line("kill -STOP %1");
+    struct pollfd pfd = {.fd = -1, .events = 0, .revents = 0};
+    (void)poll(&pfd, 0, 40);
+    jobs_drain_sigchld();
+    (void)run_showcase_line("jobs");
+    (void)run_showcase_line("bg %1");
+    (void)run_showcase_line("kill %1");
+    (void)poll(&pfd, 0, 40);
+    jobs_drain_sigchld();
+    if (!tui_is_active()) {
+        (void)jobs_notify_and_reap();
+    }
+    printf("[demo shell] Completed pipes, redirection, and background job-control demo.\n");
+    return 0;
+}
+
+static int run_undo_demo(void) {
+    char dir_tpl[] = "/tmp/haven_undo_demo_XXXXXX";
+    char *dir = mkdtemp(dir_tpl);
+    if (dir == NULL) {
+        perror("mkdtemp");
+        return 1;
+    }
+    char p1[128], p2[128], cmd[384];
+    snprintf(p1, sizeof(p1), "%s/notes.txt", dir);
+    snprintf(p2, sizeof(p2), "%s/notes_renamed.txt", dir);
+
+    FILE *fp = fopen(p1, "w");
+    if (fp != NULL) {
+        fputs("Haven reversible filesystem payload\n", fp);
+        fclose(fp);
+    }
+
+    printf("=== Undo & Quarantine Showcase (Intercepted mv/rm, Atomic Restore, Redo) ===\n");
+    snprintf(cmd, sizeof(cmd), "mv %s %s", p1, p2);
+    (void)run_showcase_line(cmd);
+    (void)run_showcase_line("restore");
+
+    snprintf(cmd, sizeof(cmd), "rm %s", p1);
+    (void)run_showcase_line(cmd);
+    (void)run_showcase_line("trash");
+    (void)run_showcase_line("restore");
+
+    printf("[demo undo] File restored intact: %s (%s)\n", p1,
+           (access(p1, F_OK) == 0) ? "VERIFIED" : "MISSING");
+    unlink(p1);
+    unlink(p2);
+    rmdir(dir);
+    return 0;
+}
+
+static bool is_dash_port_open(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) {
+        return false;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(8080);
+    (void)inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    bool ok = (connect(s, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    close(s);
+    return ok;
+}
+
+static int cmd_dash(void) {
+    if (is_dash_port_open()) {
+        printf("[dash] Web Dashboard is LIVE at http://127.0.0.1:8080 (IPC: /tmp/haven.sock)\n");
+        return 0;
+    }
+
+    char script_path[4096] = "dash/server.py";
+    if (access(script_path, R_OK) != 0) {
+        char exe_buf[4096] = {0};
+        ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+        if (n > 0) {
+            exe_buf[n] = '\0';
+            char *sl = strrchr(exe_buf, '/');
+            if (sl != NULL) {
+                *sl = '\0';
+                snprintf(script_path, sizeof(script_path), "%.*s/../dash/server.py",
+                         (int)(sizeof(script_path) - 32), exe_buf);
+            }
+        }
+    }
+    if (access(script_path, R_OK) != 0) {
+        fprintf(stderr, "dash: could not locate dash/server.py\n");
+        return 1;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        return 1;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        int null_fd = open("/dev/null", O_RDWR);
+        if (null_fd >= 0) {
+            (void)dup2(null_fd, STDIN_FILENO);
+            (void)dup2(null_fd, STDOUT_FILENO);
+            (void)dup2(null_fd, STDERR_FILENO);
+            if (null_fd > 2) {
+                close(null_fd);
+            }
+        }
+        execlp("python3", "python3", script_path, "--host", "127.0.0.1", "--port", "8080",
+               (char *)NULL);
+        _exit(127);
+    }
+
+    struct pollfd pfd = {.fd = -1, .events = 0, .revents = 0};
+    for (int i = 0; i < 10; i++) {
+        (void)poll(&pfd, 0, 50);
+        if (is_dash_port_open()) {
+            break;
+        }
+    }
+    if (is_dash_port_open()) {
+        printf("[dash] Started Web Dashboard at http://127.0.0.1:8080 (open in browser)\n");
+        return 0;
+    }
+    fprintf(stderr, "dash: failed to bind http://127.0.0.1:8080\n");
+    return 1;
+}
+
 static long parse_clamped_long(const char *arg, long fallback, long min_v, long max_v) {
     if (arg == NULL || arg[0] == '\0') {
         return fallback;
@@ -430,11 +607,26 @@ static int cmd_demo(int argc, char **argv) {
         return (sched_cmd_run(5, rargv) == 0) ? 0 : 1;
     }
 
+    if (strcmp(mode, "shell") == 0) {
+        return run_shell_demo();
+    }
+    if (strcmp(mode, "redir") == 0) {
+        return run_redir_demo();
+    }
+    if (strcmp(mode, "undo") == 0) {
+        return run_undo_demo();
+    }
+    if (strcmp(mode, "dash") == 0) {
+        return cmd_dash();
+    }
+
     int rc = 0;
     bool do_sched = (strcmp(mode, "sched") == 0 || strcmp(mode, "all") == 0);
     bool do_clean = (strcmp(mode, "clean") == 0 || strcmp(mode, "all") == 0);
     if (!do_sched && !do_clean) {
-        fprintf(stderr, "Usage: demo [all | sched | clean | cpu [ms] | io [rounds]] [ms]\n");
+        fprintf(stderr,
+                "Usage: demo [all | shell | redir | sched | clean | undo | dash | cpu [ms] | io "
+                "[rounds]] [ms]\n");
         return 1;
     }
 
@@ -493,27 +685,45 @@ static int cmd_demo(int argc, char **argv) {
 }
 
 static int cmd_plain_menu(void) {
-    static const char *const labels[] = {
-        "Run Full Showcase Demo (dummy processes + smartclean)",
-        "Scan current folder (dry-run)",
-        "Scan Downloads (dry-run)",
-        "Scan Cache ~/.cache (dry-run)",
-        "Clean SAFE files in current folder",
-        "Clean SAFE files in Downloads",
-        "Clean SAFE caches (~/.cache)",
-        "Switch Scheduler -> Round Robin (100 ms)",
-        "Switch Scheduler -> Priority (Preemptive + Aging)",
-        "Switch Scheduler -> MLFQ (Base 60 ms)",
-        "Show Scheduler Stats",
-        "List Quarantined Files (trash)",
-        "Restore Latest Batch (restore)",
-        "Purge Quarantine Permanently (purge)",
+    static const struct {
+        const char *label;
+        const char *cmd;
+    } items[] = {
+        {"[Demo] Full System Showcase (Scheduler + SmartClean)", "demo all"},
+        {"[Shell] Shell Engine Showcase (Pipes |, Redir >, Jobs &)", "demo shell"},
+        {"[Shell] Multi-Stage Pipeline (printf | sort | tr)",
+         "printf \"os\\nkernel\\nshell\\npipe\\n\" | sort | tr a-z A-Z"},
+        {"[Shell] Spawn Background Shell Job (sleep 20 &)", "sleep 20 &"},
+        {"[Shell] List Shell Background Jobs (jobs)", "jobs"},
+        {"[Shell] Show Command History (history)", "history"},
+        {"[Sched] Scheduler Demo (5 Long CPU + I/O Jobs, 6-40s)", "demo sched"},
+        {"[Sched] Switch -> Round Robin (100 ms)", "rr 100"},
+        {"[Sched] Switch -> Priority (Preemptive + Aging)", "prio"},
+        {"[Sched] Switch -> MLFQ (4-Level Base 60 ms)", "mlfq 60"},
+        {"[Sched] Show Ready Queue & Process Table (queue)", "queue"},
+        {"[Sched] Show Turnaround / Wait / Response Stats (stats)", "stats"},
+        {"[Proc]  Pause Running Process (pause)", "pause"},
+        {"[Proc]  Resume Paused Process (resume)", "resume"},
+        {"[Proc]  Boost Lowest-Priority Process to Prio 1", "setprio lowest 1"},
+        {"[Proc]  Terminate All Scheduled Processes", "sched kill all"},
+        {"[Clean] Scan Current Folder (dry-run)", "scan ."},
+        {"[Clean] Scan Downloads (dry-run)", "scan downloads"},
+        {"[Clean] Clean SAFE Files in Current Folder", "clean ."},
+        {"[Clean] SmartClean + Quarantine Sandbox Demo", "demo clean"},
+        {"[Undo]  Reversible rm/mv -> undo Showcase", "demo undo"},
+        {"[Undo]  List Quarantined Files (trash)", "trash"},
+        {"[Undo]  Restore Latest Batch (restore)", "restore"},
+        {"[Undo]  Purge Quarantine Permanently (purge)", "purge"},
+        {"[UI]    Start / Check Web Dashboard (:8080)", "dash"},
+        {"[UI]    Enable ncurses TUI Mode (tui on)", "tui on"},
     };
-    printf("\n=== Haven Choice Menu ===\n");
-    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
-        printf("  %2zu) %s\n", i + 1, labels[i]);
+    const size_t total = sizeof(items) / sizeof(items[0]);
+
+    printf("\n=== Haven Kernel — Complete Feature Menu ===\n");
+    for (size_t i = 0; i < total; i++) {
+        printf("  %2zu) %s\n", i + 1, items[i].label);
     }
-    printf("   0) Cancel\nSelect [0-14]: ");
+    printf("   0) Cancel\nSelect [0-%zu]: ", total);
     fflush(stdout);
 
     char line[64];
@@ -521,57 +731,10 @@ static int cmd_plain_menu(void) {
         return 0;
     }
     long pick = strtol(line, NULL, 10);
-    if (pick <= 0 || pick > 14) {
+    if (pick <= 0 || (size_t)pick > total) {
         return 0;
     }
-
-    char *demo_all[] = {"demo", "all", NULL};
-    char *scan_dot[] = {"scan", ".", NULL};
-    char *scan_dl[] = {"scan", "downloads", NULL};
-    char *scan_c[] = {"scan", "cache", NULL};
-    char *clean_dot[] = {"clean", ".", NULL};
-    char *clean_dl[] = {"clean", "downloads", NULL};
-    char *clean_c[] = {"clean", "cache", NULL};
-    char *rr_cmd[] = {"sched", "set", "rr", "100", NULL};
-    char *prio_cmd[] = {"sched", "set", "priority", NULL};
-    char *mlfq_cmd[] = {"sched", "set", "mlfq", "60", NULL};
-    char *stats_cmd[] = {"sched", "stats", NULL};
-    char *trash_cmd[] = {"undo", "--list", NULL};
-    char *rest_cmd[] = {"undo", NULL};
-    char *purge_cmd[] = {"undo", "--purge", "--all", NULL};
-
-    switch (pick) {
-    case 1:
-        return cmd_demo(2, demo_all);
-    case 2:
-        return cmd_simple_clean(2, scan_dot, false);
-    case 3:
-        return cmd_simple_clean(2, scan_dl, false);
-    case 4:
-        return cmd_simple_clean(2, scan_c, false);
-    case 5:
-        return cmd_simple_clean(2, clean_dot, true);
-    case 6:
-        return cmd_simple_clean(2, clean_dl, true);
-    case 7:
-        return cmd_simple_clean(2, clean_c, true);
-    case 8:
-        return (sched_cmd_control(4, rr_cmd) == 0) ? 0 : 1;
-    case 9:
-        return (sched_cmd_control(3, prio_cmd) == 0) ? 0 : 1;
-    case 10:
-        return (sched_cmd_control(4, mlfq_cmd) == 0) ? 0 : 1;
-    case 11:
-        return (sched_cmd_control(2, stats_cmd) == 0) ? 0 : 1;
-    case 12:
-        return (builtin_undo(2, trash_cmd) == 0) ? 0 : 1;
-    case 13:
-        return (builtin_undo(1, rest_cmd) == 0) ? 0 : 1;
-    case 14:
-        return (builtin_undo(3, purge_cmd) == 0) ? 0 : 1;
-    default:
-        return 0;
-    }
+    return run_showcase_line(items[pick - 1].cmd);
 }
 
 bool builtins_is_builtin(const char *cmd_name) {
@@ -583,7 +746,7 @@ bool builtins_is_builtin(const char *cmd_name) {
         "tui",   "run",     "sched", "smartclean", "rm",       "mv",   "undo",    "redo",
         "scan",    "clean", "rr",      "prio", "priority", "mlfq", "stats",
         "queue",   "pause", "resume",  "setprio", "trash", "restore", "purge",
-        "menu",    "setup", "demo",
+        "menu",    "setup", "demo",    "dash",
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (strcmp(cmd_name, names[i]) == 0) {
@@ -730,6 +893,9 @@ int builtins_run(int argc, char **argv, int last_status) {
     }
     if (strcmp(name, "demo") == 0) {
         return cmd_demo(argc, argv);
+    }
+    if (strcmp(name, "dash") == 0) {
+        return cmd_dash();
     }
     return 127;
 }

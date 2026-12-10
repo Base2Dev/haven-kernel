@@ -266,6 +266,20 @@ static void test_interactive_ncurses_pty(void) {
     write_str(master, "2");
     assert(pty_drain_until(master, &acc, "switched to rr (quantum=60 ms)", 3000));
 
+    /* Shell Engine submenu via 'menu' -> pick 2 (Shell Engine) -> pick 1 (demo shell) */
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "menu\n");
+    assert(pty_drain_until(master, &acc, "Shell Engine", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "2");
+    assert(pty_drain_until(master, &acc, "Run Complete Shell Engine Demo", 3000));
+    acc.len = 0;
+    acc.data[0] = '\0';
+    write_str(master, "1");
+    assert(pty_drain_until(master, &acc, "Completed pipes, redirection", 4000));
+
     /* Showcase demo via 'demo all': dummy CPU+IO processes + background SmartClean sandbox */
     acc.len = 0;
     acc.data[0] = '\0';

@@ -15,6 +15,10 @@
           <span class="conn-dot" aria-hidden="true"></span>
           <span id="conn-text">Connecting to event stream</span>
         </span>
+        <button id="recheck-btn" class="btn-secondary btn-compact" type="button"
+          title="Re-probe /tmp/haven.sock and resync state from the running Haven TUI">
+          Recheck connection
+        </button>
       </div>
       <div class="topbar-right">
         <span id="algo-pill" class="algo-pill font-mono">RR 100ms</span>
@@ -30,6 +34,13 @@
     <main class="main-content">
       <section id="conn-banner" class="notice-banner" hidden>
         <p id="conn-banner-msg" class="notice-text"></p>
+        <button id="banner-recheck-btn" class="btn-secondary btn-compact" type="button">
+          Recheck now
+        </button>
+      </section>
+
+      <section id="recheck-result" class="recheck-result" role="status" aria-live="polite" hidden>
+        <span id="recheck-result-text" class="font-mono"></span>
       </section>
 
       <section class="kpi-strip" aria-label="Kernel summary metrics">
@@ -46,6 +57,9 @@
         <div class="kpi-cell">
           <span class="kpi-label">Host Storage</span>
           <span id="kpi-storage" class="kpi-value font-mono">--</span>
+          <div class="kpi-meter" aria-hidden="true">
+            <span id="kpi-storage-fill" class="kpi-meter-fill" style="width: 0%"></span>
+          </div>
           <span id="kpi-storage-sub" class="kpi-sub font-mono">Checking filesystem</span>
         </div>
         <div class="kpi-cell">
@@ -53,6 +67,36 @@
           <span id="kpi-quarantine" class="kpi-value font-mono">0 items</span>
           <span id="kpi-quarantine-sub" class="kpi-sub font-mono">0 B reversible</span>
         </div>
+      </section>
+
+      <section class="graphs-grid" aria-label="Live telemetry graphs">
+        <section class="panel" aria-labelledby="graph-throughput-heading">
+          <div class="panel-head">
+            <h2 id="graph-throughput-heading" class="panel-title">Scheduler Throughput (60s)</h2>
+            <span id="throughput-meta" class="panel-meta font-mono">0 sw/s | 0 runnable</span>
+          </div>
+          <div id="chart-throughput" class="chart-box"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="graph-latency-heading">
+          <div class="panel-head">
+            <h2 id="graph-latency-heading" class="panel-title">CPU vs Wait Breakdown</h2>
+            <span id="latency-meta" class="panel-meta font-mono">CPU share</span>
+          </div>
+          <div id="chart-latency" class="chart-box">
+            <p class="empty-state">Run <code>demo</code> to compare per-process CPU vs wait time.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="graph-clean-heading">
+          <div class="panel-head">
+            <h2 id="graph-clean-heading" class="panel-title">SmartClean Risk &amp; Categories</h2>
+            <span id="clean-chart-meta" class="panel-meta font-mono">0 scanned</span>
+          </div>
+          <div id="chart-clean" class="chart-box">
+            <p class="empty-state">Run <code>scan</code> or <code>demo clean</code> to chart risk tiers.</p>
+          </div>
+        </section>
       </section>
 
       <section class="cockpit-grid">
@@ -93,6 +137,19 @@
               <p class="empty-state">Timeline populates as processes are dispatched.</p>
             </div>
           </section>
+
+          <section class="panel" aria-labelledby="shell-heading">
+            <div class="panel-head">
+              <h2 id="shell-heading" class="panel-title">Shell Engine &amp; Job Control</h2>
+              <span id="shell-meta" class="panel-meta font-mono">Pipes, redirection &amp; jobs</span>
+            </div>
+            <div id="shell-list" class="clean-list">
+              <p class="empty-state">
+                No shell pipelines or jobs streamed yet. Run <code>demo shell</code> or select
+                <strong>Shell Engine</strong> in the <code>F3</code> menu.
+              </p>
+            </div>
+          </section>
         </div>
 
         <div class="cockpit-secondary">
@@ -111,6 +168,19 @@
               <p class="empty-state">
                 No SmartClean scans streamed yet. Run <code>scan</code>, <code>clean</code>, or
                 <code>demo clean</code> in Haven.
+              </p>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="vault-heading">
+            <div class="panel-head">
+              <h2 id="vault-heading" class="panel-title">Undo &amp; Quarantine Vault Log</h2>
+              <span id="vault-meta" class="panel-meta font-mono">rm / mv / restore</span>
+            </div>
+            <div id="vault-list" class="clean-list">
+              <p class="empty-state">
+                No reversible filesystem actions streamed yet. Run <code>demo undo</code>,
+                <code>rm</code>, <code>mv</code>, or <code>restore</code> in Haven.
               </p>
             </div>
           </section>

@@ -14,6 +14,7 @@ from pathlib import Path
 import queue
 import signal
 import socket
+import stat as stat_mod
 import sys
 import threading
 import time
@@ -53,6 +54,9 @@ class KernelStateStore:
         self._clients: list[queue.Queue[tuple[str, str]]] = []
         self.connected = False
         self.last_error = ""
+        self.connected_since: float | None = None
+        self.last_event_time: float | None = None
+        self.reconnect_requested = threading.Event()
         self.algo = "rr"
         self.quantum_ms = 100
         self.switches = 0
@@ -60,9 +64,11 @@ class KernelStateStore:
         self.jobs: dict[int, dict[str, Any]] = {}
         self.clean_items: dict[str, dict[str, Any]] = {}
         self.fs_actions: deque[dict[str, Any]] = deque(maxlen=40)
+        self.shell_actions: deque[dict[str, Any]] = deque(maxlen=40)
         self.events: deque[dict[str, Any]] = deque(maxlen=120)
         self.quarantine_items = 0
         self.quarantine_bytes = 0
+        self.timeseries: deque[dict[str, int]] = deque(maxlen=60)
         self.summary_metrics: dict[str, float | None] = {
             "avg_wait_ms": None,
             "avg_turnaround_ms": None,
@@ -93,6 +99,10 @@ class KernelStateStore:
     def set_connection(self, connected: bool, error: str = "") -> None:
         with self._lock:
             changed = (self.connected != connected) or (self.last_error != error)
+            if connected and not self.connected:
+                self.connected_since = time.time()
+            elif not connected:
+                self.connected_since = None
             self.connected = connected
             self.last_error = error
             if changed:
@@ -105,6 +115,43 @@ class KernelStateStore:
                     }
                 )
                 self._broadcast_locked("status", msg)
+
+    def _record_bucket_locked(self, ts_sec: int, is_dispatch: bool = False, is_event: bool = True) -> None:
+        runnable = sum(
+            1 for j in self.jobs.values() if j.get("state") in ("running", "ready")
+        )
+        if not self.timeseries:
+            self.timeseries.append(
+                {
+                    "t": ts_sec,
+                    "switches": 1 if is_dispatch else 0,
+                    "runnable": runnable,
+                    "events": 1 if is_event else 0,
+                }
+            )
+            return
+
+        last_t = self.timeseries[-1]["t"]
+        if ts_sec > last_t:
+            gap = min(60, ts_sec - last_t)
+            for step in range(1, gap + 1):
+                cur_t = last_t + step
+                is_cur = step == gap
+                self.timeseries.append(
+                    {
+                        "t": cur_t,
+                        "switches": 1 if (is_cur and is_dispatch) else 0,
+                        "runnable": runnable,
+                        "events": 1 if (is_cur and is_event) else 0,
+                    }
+                )
+        else:
+            bucket = self.timeseries[-1]
+            if is_dispatch:
+                bucket["switches"] += 1
+            if is_event:
+                bucket["events"] += 1
+            bucket["runnable"] = max(bucket["runnable"], runnable)
 
     def _recompute_metrics_locked(self) -> None:
         done_jobs = [j for j in self.jobs.values() if j.get("state") == "done"]
@@ -130,6 +177,7 @@ class KernelStateStore:
         action = ev.get("action", "")
 
         with self._lock:
+            self.last_event_time = time.time()
             self.events.appendleft(ev)
 
             if etype == "snapshot":
@@ -159,6 +207,8 @@ class KernelStateStore:
                     self.algo = str(ev["algo"])
                 if "quantum_ms" in ev:
                     self.quantum_ms = int(ev["quantum_ms"])
+                if action == "dispatch":
+                    self.switches += 1
                 if "switches" in ev:
                     self.switches = max(self.switches, int(ev["switches"]))
                 if isinstance(ev.get("queue"), list):
@@ -168,6 +218,10 @@ class KernelStateStore:
                     job = self.jobs.setdefault(pid, {"pid": pid, "name": f"pid-{pid}", "prio": 5})
                     if "cpu_ms" in ev:
                         job["cpu_ms"] = int(ev["cpu_ms"])
+                    if "wait_ms" in ev:
+                        job["waiting_ms"] = int(ev["wait_ms"])
+                    if "switches" in ev:
+                        job["switches"] = int(ev["switches"])
                     if action == "dispatch":
                         for other in self.jobs.values():
                             if other.get("pid") != pid and other.get("state") == "running":
@@ -216,10 +270,22 @@ class KernelStateStore:
                     self.quarantine_items = max(0, self.quarantine_items - 1)
                     self.quarantine_bytes = max(0, self.quarantine_bytes - b)
 
+            elif etype == "shell":
+                self.shell_actions.appendleft(ev)
+
+            ev_sec = int(float(ev.get("t") or time.time()))
+            self._record_bucket_locked(
+                ev_sec,
+                is_dispatch=(etype == "sched" and action == "dispatch"),
+                is_event=True,
+            )
             self._broadcast_locked("kernel", json.dumps(ev))
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            now_sec = int(time.time())
+            if self.timeseries and now_sec >= self.timeseries[-1]["t"]:
+                self._record_bucket_locked(now_sec, is_dispatch=False, is_event=False)
             return {
                 "connected": self.connected,
                 "sock_path": self.sock_path,
@@ -230,6 +296,7 @@ class KernelStateStore:
                 "queue": list(self.queue_pids),
                 "jobs": sorted(self.jobs.values(), key=lambda j: int(j.get("pid", 0))),
                 "metrics": dict(self.summary_metrics),
+                "timeseries": list(self.timeseries),
                 "storage": {
                     **get_storage_stats(),
                     "quarantine_items": self.quarantine_items,
@@ -237,20 +304,59 @@ class KernelStateStore:
                 },
                 "clean_items": list(reversed(list(self.clean_items.values())))[:80],
                 "fs_actions": list(self.fs_actions),
+                "shell_actions": list(self.shell_actions),
                 "events": list(self.events),
             }
+
+
+def probe_socket(sock_path: str, timeout: float = 1.0) -> dict[str, Any]:
+    """Independently checks whether a Haven process is listening on the Unix socket."""
+    result: dict[str, Any] = {"sock_exists": False, "is_socket": False, "probe_ok": False, "probe_error": ""}
+    try:
+        st = os.stat(sock_path)
+        result["sock_exists"] = True
+        result["is_socket"] = stat_mod.S_ISSOCK(st.st_mode)
+    except FileNotFoundError:
+        result["probe_error"] = f"{sock_path} does not exist (Haven is not running)"
+        return result
+    except OSError as exc:
+        result["probe_error"] = str(exc)
+        return result
+
+    if not result["is_socket"]:
+        result["probe_error"] = f"{sock_path} exists but is not a Unix socket"
+        return result
+
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(timeout)
+    try:
+        probe.connect(sock_path)
+        result["probe_ok"] = True
+    except ConnectionRefusedError:
+        result["probe_error"] = "Stale socket: no Haven process is accepting connections"
+    except OSError as exc:
+        result["probe_error"] = str(exc)
+    finally:
+        try:
+            probe.close()
+        except OSError:
+            pass
+    return result
 
 
 def socket_reader_loop(store: KernelStateStore, stop_event: threading.Event) -> None:
     """Continuously connects to /tmp/haven.sock and streams newline-delimited JSON events."""
     while not stop_event.is_set():
+        store.reconnect_requested.clear()
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(1.0)
+        sock.settimeout(0.5)
         try:
             sock.connect(store.sock_path)
             store.set_connection(True, "")
             buf = ""
             while not stop_event.is_set():
+                if store.reconnect_requested.is_set():
+                    break
                 try:
                     chunk = sock.recv(4096)
                 except TimeoutError:
@@ -268,9 +374,14 @@ def socket_reader_loop(store: KernelStateStore, stop_event: threading.Event) -> 
                 sock.close()
             except OSError:
                 pass
-        if not stop_event.is_set():
-            store.set_connection(False, f"Waiting for {store.sock_path}")
-            stop_event.wait(1.0)
+        if stop_event.is_set():
+            break
+        if store.reconnect_requested.is_set():
+            # Manual recheck: reconnect immediately (Haven re-sends a full snapshot on connect)
+            continue
+        store.set_connection(False, f"Waiting for {store.sock_path}")
+        # Retry every second, or immediately when a recheck is requested from the dashboard
+        store.reconnect_requested.wait(1.0)
 
 
 def make_handler(store: KernelStateStore) -> type[BaseHTTPRequestHandler]:
@@ -341,6 +452,44 @@ def make_handler(store: KernelStateStore) -> type[BaseHTTPRequestHandler]:
             finally:
                 store.unsubscribe(q)
 
+        def _handle_recheck(self) -> None:
+            probe = probe_socket(store.sock_path)
+
+            # Ask the reader thread to drop/retry its connection right now and resync a snapshot
+            store.reconnect_requested.set()
+            deadline = time.time() + 2.0
+            time.sleep(0.15)
+            while time.time() < deadline and probe["probe_ok"] and not store.connected:
+                time.sleep(0.05)
+
+            now = time.time()
+            with store._lock:
+                connected = store.connected
+                last_ev = store.last_event_time
+                since = store.connected_since
+                err = store.last_error
+
+            if connected:
+                message = f"Connected to Haven TUI via {store.sock_path}"
+            elif probe["probe_error"]:
+                message = probe["probe_error"]
+            else:
+                message = err or f"Could not connect to {store.sock_path}"
+
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "connected": connected,
+                    "sock_path": store.sock_path,
+                    **probe,
+                    "error": "" if connected else (probe["probe_error"] or err),
+                    "message": message,
+                    "checked_at": now,
+                    "connected_for_s": round(now - since, 1) if (connected and since) else None,
+                    "last_event_age_s": round(now - last_ev, 1) if last_ev else None,
+                },
+            )
+
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             if path == "/api/state":
@@ -349,6 +498,16 @@ def make_handler(store: KernelStateStore) -> type[BaseHTTPRequestHandler]:
                 self._serve_sse()
             else:
                 self._serve_static(path)
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > 0:
+                self.rfile.read(min(length, 4096))
+            path = self.path.split("?", 1)[0]
+            if path == "/api/recheck":
+                self._handle_recheck()
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
 
     return DashHandler
 

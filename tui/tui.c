@@ -34,6 +34,11 @@ typedef enum {
     MENU_SCHED = 2,
     MENU_RECOVERY = 3,
     MENU_DEMO = 4,
+    MENU_SHELL = 5,
+    MENU_SCAN = 6,
+    MENU_CLEAN = 7,
+    MENU_PROC = 8,
+    MENU_UI = 9,
 } tui_menu_page_t;
 
 typedef struct {
@@ -83,42 +88,101 @@ static tui_ctx_t g_tui = {
 };
 
 static const tui_menu_item_t k_menu_main[] = {
-    {"Demo / Showcase Components...", NULL, MENU_DEMO},
-    {"Scan current folder (dry-run)", "scan .", MENU_NONE},
-    {"Scan Downloads (dry-run)", "scan downloads", MENU_NONE},
-    {"Scan Cache ~/.cache (dry-run)", "scan cache", MENU_NONE},
-    {"Clean SAFE files in current folder", "clean .", MENU_NONE},
-    {"Clean SAFE files in Downloads", "clean downloads", MENU_NONE},
-    {"Clean SAFE caches (~/.cache)", "clean cache", MENU_NONE},
-    {"Scheduler Policy & Stats...", NULL, MENU_SCHED},
-    {"Recovery / Quarantine...", NULL, MENU_RECOVERY},
+    {"Demo & Showcases (All 6 Modules)...", NULL, MENU_DEMO},
+    {"Shell Engine (Pipes, Redirection, Jobs &)...", NULL, MENU_SHELL},
+    {"SmartClean: Scan Storage (Dry-Run)...", NULL, MENU_SCAN},
+    {"SmartClean: Clean SAFE Junk (Quarantine)...", NULL, MENU_CLEAN},
+    {"Undo & Quarantine Vault (rm, mv, restore)...", NULL, MENU_RECOVERY},
+    {"Live Process Controls (Pause, Resume, Prio, Kill)...", NULL, MENU_PROC},
+    {"TUI & Web Dashboard (IPC / SSE Charts)...", NULL, MENU_UI},
+    {"Scheduler Policy & Metrics (RR, Priority, MLFQ)...", NULL, MENU_SCHED},
     {"Close Menu", NULL, MENU_NONE},
 };
 
-static const tui_menu_item_t k_menu_sched[] = {
-    {"Round Robin (100 ms)", "rr 100", MENU_NONE},
-    {"Round Robin (60 ms - fast)", "rr 60", MENU_NONE},
-    {"Priority (Preemptive + Aging)", "prio", MENU_NONE},
-    {"Priority (Non-Preemptive)", "prio --non-preemptive", MENU_NONE},
-    {"MLFQ (Base 60 ms)", "mlfq 60", MENU_NONE},
-    {"Show Scheduler Queue", "queue", MENU_NONE},
-    {"View Scheduler Stats", "stats", MENU_NONE},
+static const tui_menu_item_t k_menu_demo[] = {
+    {"Full System Showcase (Scheduler + SmartClean)", "demo all", MENU_NONE},
+    {"Shell Engine Showcase (Pipes |, Redir >, Jobs &)", "demo shell", MENU_NONE},
+    {"Scheduler Showcase (5 CPU + I/O Jobs, 6-40s)", "demo sched", MENU_NONE},
+    {"SmartClean Showcase (Duplicates + Safety Tiers)", "demo clean", MENU_NONE},
+    {"Undo & Quarantine Showcase (rm/mv -> restore)", "demo undo", MENU_NONE},
+    {"Spawn 1 Long CPU Job (cpu_burn 30s)", "demo cpu", MENU_NONE},
+    {"Spawn 1 Long I/O Job (io_burn ~28s)", "demo io", MENU_NONE},
+    {"Start / Check Web Dashboard (:8080)", "dash", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_shell[] = {
+    {"Run Complete Shell Engine Demo (Pipes + Redir + Jobs)", "demo shell", MENU_NONE},
+    {"Multi-Stage Pipeline (printf | sort | tr a-z A-Z)",
+     "printf \"os\\nkernel\\nshell\\npipe\\n\" | sort | tr a-z A-Z", MENU_NONE},
+    {"I/O Redirection Demo (> write, >> append, < stdin)", "demo redir", MENU_NONE},
+    {"Spawn Background Shell Job (sleep 20 &)", "sleep 20 &", MENU_NONE},
+    {"List Shell Background Jobs (jobs)", "jobs", MENU_NONE},
+    {"Resume Stopped Shell Job in Background (bg)", "bg", MENU_NONE},
+    {"Terminate Background Job %1 (kill %1)", "kill %1", MENU_NONE},
+    {"Show Command History (history)", "history", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_scan[] = {
+    {"Scan Current Folder (dry-run)", "scan .", MENU_NONE},
+    {"Scan Current Folder Including Recent (<24h)", "scan . recent", MENU_NONE},
+    {"Scan Downloads ~/Downloads (dry-run)", "scan downloads", MENU_NONE},
+    {"Scan User Cache ~/.cache (dry-run)", "scan cache", MENU_NONE},
+    {"Scan /tmp Directory (dry-run)", "scan tmp", MENU_NONE},
+    {"Run Safe Sandbox SmartClean Demo", "demo clean", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_clean[] = {
+    {"Clean SAFE Files in Current Folder", "clean .", MENU_NONE},
+    {"Clean SAFE Files in Downloads (~/Downloads)", "clean downloads", MENU_NONE},
+    {"Clean SAFE Caches (~/.cache)", "clean cache", MENU_NONE},
+    {"Clean SAFE Temp Files (/tmp)", "clean tmp", MENU_NONE},
+    {"Interactive Double-Confirm Clean (smartclean --apply .)", "smartclean --apply .", MENU_NONE},
     {"Back to Main Menu", NULL, MENU_MAIN},
 };
 
 static const tui_menu_item_t k_menu_recovery[] = {
-    {"List Quarantined Files (trash)", "trash", MENU_NONE},
-    {"Restore Latest Batch (restore)", "restore", MENU_NONE},
-    {"Purge Quarantine Permanently (purge)", "purge", MENU_NONE},
+    {"Run Reversible rm/mv -> restore Showcase", "demo undo", MENU_NONE},
+    {"List Quarantined Files & Batches (trash)", "trash", MENU_NONE},
+    {"Undo Latest Delete / Move / Clean (restore)", "restore", MENU_NONE},
+    {"Redo Last Undone Quarantine Action (redo)", "redo", MENU_NONE},
+    {"Purge Quarantined Items Older Than 7 Days", "purge 7", MENU_NONE},
+    {"Purge All Quarantined Items Permanently (purge)", "purge", MENU_NONE},
     {"Back to Main Menu", NULL, MENU_MAIN},
 };
 
-static const tui_menu_item_t k_menu_demo[] = {
-    {"Full Showcase (5 Long Jobs 6-40s + SmartClean)", "demo all", MENU_NONE},
-    {"Scheduler Demo (5 Long CPU + IO Jobs, 6-40s)", "demo sched", MENU_NONE},
-    {"SmartClean + Quarantine Demo (Safe Sandbox)", "demo clean", MENU_NONE},
-    {"Spawn 1 Long CPU Job (cpu_burn 30s)", "demo cpu", MENU_NONE},
-    {"Spawn 1 Long I/O Job (io_burn ~28s)", "demo io", MENU_NONE},
+static const tui_menu_item_t k_menu_proc[] = {
+    {"Pause Currently Running Process (pause)", "pause", MENU_NONE},
+    {"Resume Paused Process (resume)", "resume", MENU_NONE},
+    {"Resume All Paused Processes (resume all)", "resume all", MENU_NONE},
+    {"Boost Lowest-Priority Process to Prio 1", "setprio lowest 1", MENU_NONE},
+    {"Terminate Latest Scheduled Process", "sched kill latest", MENU_NONE},
+    {"Terminate All Scheduled Processes", "sched kill all", MENU_NONE},
+    {"Spawn 1 Extra CPU Process (30s)", "demo cpu", MENU_NONE},
+    {"Spawn 1 Extra I/O Process (~28s)", "demo io", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_ui[] = {
+    {"Start / Check Web Dashboard (http://127.0.0.1:8080)", "dash", MENU_NONE},
+    {"Stream Full Telemetry to Web Dashboard (demo all)", "demo all", MENU_NONE},
+    {"Show Quick Command Reference (help / F1)", "help", MENU_NONE},
+    {"Switch to Plain POSIX Prompt (tui off / F2)", "tui off", MENU_NONE},
+    {"Back to Main Menu", NULL, MENU_MAIN},
+};
+
+static const tui_menu_item_t k_menu_sched[] = {
+    {"Round Robin (100 ms quantum)", "rr 100", MENU_NONE},
+    {"Round Robin (60 ms - fast slicing)", "rr 60", MENU_NONE},
+    {"Priority (Preemptive + Starvation Aging)", "prio", MENU_NONE},
+    {"Priority (Non-Preemptive)", "prio --non-preemptive", MENU_NONE},
+    {"Priority (Preemptive, No Aging)", "prio --no-aging", MENU_NONE},
+    {"MLFQ (4-Level Base 60 ms + Boost)", "mlfq 60", MENU_NONE},
+    {"MLFQ (4-Level Base 80 ms + Boost)", "mlfq 80", MENU_NONE},
+    {"Show Scheduler Ready Queue & Table (queue)", "queue", MENU_NONE},
+    {"View Turnaround / Wait / Response Stats (stats)", "stats", MENU_NONE},
     {"Back to Main Menu", NULL, MENU_MAIN},
 };
 
@@ -127,20 +191,40 @@ static const tui_menu_item_t *get_menu_items(tui_menu_page_t page, size_t *count
     switch (page) {
     case MENU_MAIN:
         *count_out = sizeof(k_menu_main) / sizeof(k_menu_main[0]);
-        *title_out = " Haven Setup & Actions ";
+        *title_out = " Haven Setup & Actions (All Modules) ";
         return k_menu_main;
     case MENU_SCHED:
         *count_out = sizeof(k_menu_sched) / sizeof(k_menu_sched[0]);
-        *title_out = " Choose Scheduler Policy ";
+        *title_out = " Choose Scheduler Policy & Metrics ";
         return k_menu_sched;
     case MENU_RECOVERY:
         *count_out = sizeof(k_menu_recovery) / sizeof(k_menu_recovery[0]);
-        *title_out = " Recovery & Quarantine ";
+        *title_out = " Undo & Quarantine Vault ";
         return k_menu_recovery;
     case MENU_DEMO:
         *count_out = sizeof(k_menu_demo) / sizeof(k_menu_demo[0]);
         *title_out = " Showcase & Dummy Processes ";
         return k_menu_demo;
+    case MENU_SHELL:
+        *count_out = sizeof(k_menu_shell) / sizeof(k_menu_shell[0]);
+        *title_out = " Shell Engine (Pipes, Redir, Jobs) ";
+        return k_menu_shell;
+    case MENU_SCAN:
+        *count_out = sizeof(k_menu_scan) / sizeof(k_menu_scan[0]);
+        *title_out = " SmartClean: Dry-Run Scan ";
+        return k_menu_scan;
+    case MENU_CLEAN:
+        *count_out = sizeof(k_menu_clean) / sizeof(k_menu_clean[0]);
+        *title_out = " SmartClean: Quarantine SAFE Junk ";
+        return k_menu_clean;
+    case MENU_PROC:
+        *count_out = sizeof(k_menu_proc) / sizeof(k_menu_proc[0]);
+        *title_out = " Live Scheduled Process Controls ";
+        return k_menu_proc;
+    case MENU_UI:
+        *count_out = sizeof(k_menu_ui) / sizeof(k_menu_ui[0]);
+        *title_out = " TUI & Web Dashboard (IPC / SSE) ";
+        return k_menu_ui;
     default:
         *count_out = 0;
         *title_out = "";
@@ -574,9 +658,9 @@ static void tui_render(void) {
         const char *mtitle = NULL;
         const tui_menu_item_t *items = get_menu_items(g_tui.menu_page, &mcount, &mtitle);
         if (items != NULL && mcount > 0 && rows >= 8 && cols >= 38) {
-            int box_w = cols - 8;
-            if (box_w > 56) {
-                box_w = 56;
+            int box_w = cols - 6;
+            if (box_w > 66) {
+                box_w = 66;
             }
             int max_vis = rows - 6;
             if (max_vis < 3) {
@@ -590,13 +674,12 @@ static void tui_render(void) {
                 by = 1;
             }
 
+            attrset(A_NORMAL);
             for (int r = 0; r < box_h && (by + r) < rows; r++) {
                 mvhline(by + r, bx, ' ', box_w);
             }
 
-            if (g_tui.has_colors) {
-                attron(COLOR_PAIR(CP_ACCENT));
-            }
+            attrset(g_tui.has_colors ? COLOR_PAIR(CP_ACCENT) : A_BOLD);
             mvaddch(by, bx, '+');
             draw_hline_box(by, bx + 1, box_w - 2, '-');
             mvaddch(by, bx + box_w - 1, '+');
@@ -608,9 +691,7 @@ static void tui_render(void) {
             mvaddch(by + box_h - 1, bx, '+');
             draw_hline_box(by + box_h - 1, bx + 1, box_w - 2, '-');
             mvaddch(by + box_h - 1, bx + box_w - 1, '+');
-            if (g_tui.has_colors) {
-                attroff(COLOR_PAIR(CP_ACCENT));
-            }
+            attrset(A_NORMAL);
 
             size_t scroll_off = 0;
             if ((int)g_tui.menu_sel >= vis) {
@@ -623,19 +704,15 @@ static void tui_render(void) {
                 int key_num = (idx < 9) ? (int)(idx + 1) : 0;
                 snprintf(row_buf, sizeof(row_buf), "%c %d) %s", selected ? '>' : ' ', key_num,
                          items[idx].label);
-                if (selected) {
-                    attron(A_REVERSE | A_BOLD);
-                }
+                attrset(selected ? (A_REVERSE | A_BOLD) : A_NORMAL);
                 draw_str_clipped(by + 1 + r, bx + 2, box_w - 4, row_buf);
-                if (selected) {
-                    attroff(A_REVERSE | A_BOLD);
-                }
+                attrset(A_NORMAL);
             }
 
-            attron(A_DIM);
+            attrset(A_DIM);
             draw_str_clipped(by + box_h - 2, bx + 2, box_w - 4,
-                             "Up/Down+Enter or 1-9 | Esc: close");
-            attroff(A_DIM);
+                             "Up/Down+Enter or 1-9 | 0: back | Esc: close");
+            attrset(A_NORMAL);
             curs_set(0);
         }
     } else {
@@ -1084,7 +1161,7 @@ void tui_log_line(const char *line) {
         return;
     }
     tui_state_append_output(&g_tui.state, line);
-    if (g_tui.active && !g_tui.suspended) {
+    if (g_tui.active && !g_tui.suspended && !g_tui.capturing) {
         tui_render();
     }
 }

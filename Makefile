@@ -1,5 +1,5 @@
 CC      := gcc
-CFLAGS  := -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE -g -Iinclude -I.
+CFLAGS  := -std=c11 -Wall -Wextra -Werror -MMD -MP -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE -g -Iinclude -I.
 LDFLAGS :=
 
 ifeq ($(ASAN),1)
@@ -19,7 +19,7 @@ STUB_OBJS  := $(patsubst %.c,$(BUILD_DIR)/%.o,$(STUB_SRCS))
 
 .PHONY: all standalone-sched standalone-clean standalone-unit standalone-integration tools bench-sched test test-unit test-sched test-clean test-integration clean format
 
-all: standalone-sched standalone-clean standalone-unit standalone-integration tools bench-sched
+all: standalone-shell standalone-sched standalone-clean standalone-unit standalone-integration tools bench-sched
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -87,7 +87,7 @@ HAVEN_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(HAVEN_SRCS))
 UNDO_OBJS  := $(patsubst %.c,$(BUILD_DIR)/%.o,$(UNDO_SRCS))
 TUI_OBJS   := $(patsubst %.c,$(BUILD_DIR)/%.o,$(TUI_SRCS))
 
-.PHONY: standalone-shell test-shell-parser test-undo test-tui run-shell run-dash
+.PHONY: standalone-shell test-shell-parser test-undo test-tui test-dash test-all run-shell run-dash
 
 # Builds the full shell linked with Dev B's REAL sched/ and clean/ modules and Dev A's undo/ + tui/.
 standalone-shell: $(HAVEN_OBJS) $(UNDO_OBJS) $(TUI_OBJS) $(SCHED_OBJS) $(CLEAN_OBJS)
@@ -113,3 +113,12 @@ test-undo: $(UNDO_OBJS) $(BUILD_DIR)/shell/event_bus.o $(SCHED_OBJS) $(CLEAN_OBJ
 test-tui: $(BUILD_DIR)/tui/tui_state.o $(UNDO_OBJS) $(BUILD_DIR)/shell/event_bus.o $(SCHED_OBJS) $(BUILD_DIR)/tests/test_tui.o
 	$(CC) $(CFLAGS) $^ -o $(BUILD_DIR)/test_tui $(LDFLAGS)
 	./$(BUILD_DIR)/test_tui
+
+# Web dashboard HTTP + SSE + socket telemetry E2E test.
+test-dash: standalone-shell tools
+	python3 tests/test_dash.py
+
+# Complete project verification suite across all C modules, TUI, and Web Dashboard.
+test-all: test test-shell-parser test-undo test-tui test-dash
+
+-include $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
