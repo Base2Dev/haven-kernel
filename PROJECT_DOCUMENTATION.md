@@ -1,5 +1,7 @@
 # Haven Kernel — Final Project Documentation
 
+- **Course:** Operating Systems
+- **Supervisor:** Furqan Ahmed Ghauri
 - **Public GitHub Repository:** https://github.com/Base2Dev/haven-kernel
 - **Clone URL:** `git clone https://github.com/Base2Dev/haven-kernel.git`
 - **Active Branch:** `dev-b/sched-smartclean`
@@ -12,11 +14,11 @@
 
 **Haven Kernel** is an integrated Linux systems programming project written in strict **C11 (`-std=c11 -Wall -Wextra -Werror`)** with a zero-dependency **Python 3 + HTML/CSS/SVG/JS** web telemetry dashboard. It demonstrates core operating systems principles—process creation, pipelines, signal safety, preemptive CPU scheduling, filesystem traversal, atomic storage recovery, and IPC—inside one cohesive runtime.
 
-| Role | Contributor | Owned Directories | Primary Deliverables |
-| :--- | :--- | :--- | :--- |
-| **Developer A** | Hunnya Sarfraz | `shell/`, `undo/`, `tui/`, `Makefile` | Single-threaded `poll()` loop, POSIX parser/executor/jobs, non-blocking `bg_tasks`, atomic quarantine vault & `fsync` log (`rm`/`mv`/`undo`/`redo`), interactive `ncurses` TUI & `F3` menus |
-| **Developer B** | Ahmad Jahangir | `sched/`, `clean/`, `dash/`, `tools/` | `timerfd` + `SIGSTOP`/`SIGCONT` scheduler (RR, Priority + Aging, 3-level MLFQ), SmartClean staged SHA-256 & OS safety engine, HTTP + SSE Web Dashboard with live graphs, `cpu_burn`/`io_burn`/`fake_events` |
-| **Shared (Frozen)** | Both | `include/` | `events.h`, `haven_types.h`, `module_api.h` |
+| Role | Team Member | Registration No. | Owned Directories | Primary Deliverables |
+| :--- | :--- | :--- | :--- | :--- |
+| **Developer A** | Hunnya Sarfraz | `09-134252-021` | `shell/`, `undo/`, `tui/`, `Makefile` | Single-threaded `poll()` loop, POSIX parser/executor/jobs, non-blocking `bg_tasks`, atomic quarantine vault & `fsync` log (`rm`/`mv`/`undo`/`redo`), interactive `ncurses` TUI & `F3` menus |
+| **Developer B** | Ahmad Jahangir | `09-134242-004` | `sched/`, `clean/`, `dash/`, `tools/` | `timerfd` + `SIGSTOP`/`SIGCONT` scheduler (RR, Priority + Aging, 3-level MLFQ), SmartClean staged SHA-256 & OS safety engine, HTTP + SSE Web Dashboard with live graphs, `cpu_burn`/`io_burn`/`fake_events` |
+| **Shared (Frozen)** | Both | — | `include/` | `events.h`, `haven_types.h`, `module_api.h` |
 
 ---
 

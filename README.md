@@ -1,5 +1,7 @@
 # Haven Kernel
 
+**Course:** Operating Systems | **Supervisor:** Furqan Ahmed Ghauri  
+**Team Members:** Hunnya Sarfraz (`09-134252-021`) · Ahmad Jahangir (`09-134242-004`)  
 **GitHub Repository (Public):** https://github.com/Base2Dev/haven-kernel  
 **Default Branch:** `dev-b/sched-smartclean` | **Full Technical Report:** [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md) | **Slides:** [presentation.html](presentation.html) / [haven-kernel-presentation.pptx](haven-kernel-presentation.pptx)
 
