@@ -104,6 +104,10 @@ Haven uses a **single-threaded, non-blocking `poll()` event loop** in `shell/mai
   - Indexes active processes via `/proc/*/fd` and `/proc/*/cwd` by `(st_dev, st_ino)` to mark open files `BLOCKED`.
   - Checks ELF headers (`0x7f ELF`), `#!` scripts, reverse symlinks, `crontab`/shell rc references, sensitive dotfiles (`.env`), package ownership, and TOCTOU pre-move `stat()`.
   - Scores candidates into **`SAFE`**, **`CAUTION`**, **`SENSITIVE`**, and **`BLOCKED`** tiers; only `SAFE` items are quarantined through `haven_quarantine_path()`.
+- **Exact Scoring Formula (`0..100` clamped):**
+  - `Base`: `Temp = 65`, `Cache = 60`, `Zero-byte = 55`, `Duplicate = 45`, `Stale = 30`
+  - `+ Age Band`: `<1d: +0`, `1–6d: +10`, `1–4w: +20`, `1–6m: +30`, `>6m: +35`
+  - `+ Location`: `/Downloads/`, `/tmp/`, `/.cache/`, `/__pycache__/` → `+5`; `/.ssh/`, `/.gnupg/`, `/.git/` → `-20`
 
 ### 3.4 Reversible Quarantine & Undo Engine (`undo/`)
 - Intercepts `rm`, `mv`, and `smartclean --apply` so destructive deletes become reversible moves into `~/.haven/quarantine/` (or `$HAVEN_QUARANTINE_DIR`).
@@ -159,3 +163,53 @@ make clean && make test-all ASAN=1
 | `test-undo` | `build/test_undo` | `rm -r` / `undo` / `redo`, collision suffixes, `mv` reversibility, `smartclean --apply` -> `restore`, `SIGKILL` log durability |
 | `test-tui` | `build/test_tui` | Event parsing, 30s Gantt timeline, scrollback, interactive `ncurses` PTY (`F3` menus, `SIGWINCH`, `tui off/on`, `exit`) |
 | `test-dash` | `tests/test_dash.py` | JS syntax (`node --check`), `/api/state` 60s timeseries, static assets, `/events` SSE, `POST /api/recheck` diagnostics |
+
+---
+
+## 6. Frozen Inter-Module Contracts & IPC Schema
+
+All cross-developer calls strictly use `include/module_api.h`, `include/haven_types.h`, and `include/events.h`:
+
+- **Core Entry Points (`include/module_api.h`):**
+  - Scheduler: `sched_init()`, `sched_on_timer_tick()`, `sched_on_proc_state_change(pid, wait_status)`, `sched_cmd_run(argc, argv)`, `sched_cmd_control(argc, argv)`, `sched_shutdown()`
+  - SmartClean: `smartclean_cmd_main(argc, argv)`
+  - Quarantine Bridge: `haven_quarantine_path(target_path, command_context, batch_id)`
+- **Event Bus (`include/events.h`, `HAVEN_SOCK_PATH = "/tmp/haven.sock"`):** Every event is emitted as newline-delimited JSON with monotonic `"seq"` and timestamp `"t"`:
+  - `type: "snapshot"` — Full current state pushed when a client connects (`algo`, `quantum_ms`, `switches`, `queue`, `jobs`, `storage`, averages).
+  - `type: "sched"` — `dispatch`, `preempt`, `complete`, `boost`, `policy_change` (`pid`, `algo`, `queue`, `quantum_ms`, `cpu_ms`, `wait_ms`, `switches`).
+  - `type: "proc"` — `spawn`, `stop`, `resume`, `prio`, `exit` (`pid`, `name`, `prio`, `state`, `cpu_ms`, `waiting_ms`, `turnaround_ms`).
+  - `type: "clean"` — `scan_result`, `quarantined`, `skipped` (`path`, `category`, `bytes`, `age`, `age_band`, `score`, `tier`, `reason`).
+  - `type: "fs"` — `quarantine`, `restore`, `move`, `undo_move`, `purge` (`path`, `bytes`, `qid`).
+  - `type: "shell"` — `exec`, `builtin`, `job_stopped`, `job_continued`, `job_done` (`pgid`, `stages`, `bg`, `cmd`, `job_id`).
+- **Web Dashboard HTTP/SSE API (`dash/server.py`):**
+  - `GET /`, `/styles.css`, `/app.js` — Serves dashboard frontend (`Cache-Control: no-store`).
+  - `GET /api/state` — Full JSON snapshot including `timeseries` (`60` rolling 1-second buckets).
+  - `GET /events` — Server-Sent Events (`event: state`, `event: kernel`, `event: status`).
+  - `POST /api/recheck` — Actively probes `/tmp/haven.sock`, forces reconnect/resync, and returns diagnostic JSON (`connected`, `probe_ok`, `sock_exists`, `is_socket`, `message`, `connected_for_s`, `last_event_age_s`).
+
+---
+
+## 7. Complete Repository File Inventory
+
+| Path | Role |
+| :--- | :--- |
+| `include/haven_types.h`, `events.h`, `module_api.h` | Frozen data structures (`haven_job_info_t`, `HAVEN_MAX_JOBS = 64`), event types, module contracts |
+| `shell/main.c` | Core `main()`, TTY initialization, `SIGCHLD`/`SIGWINCH` self-pipes, non-blocking `poll()` loop |
+| `shell/parser.c`, `parser.h` | Lexer & parser for pipelines, redirections, quotes, escapes, `$?`, `&` |
+| `shell/executor.c`, `executor.h` | Builtin dispatch + `fork()`/`pipe()`/`dup2()`/`execvp()` pipeline execution |
+| `shell/jobs.c`, `jobs.h` | Process-group job table (`jobs`, `fg`, `bg`, `kill`), `tcsetpgrp`, `SIGCHLD` dispatcher |
+| `shell/builtins.c`, `builtins.h` | Builtins, command history, simple aliases (`scan`, `clean`, `rr`, `prio`, `mlfq`, `pause`, `resume`, `setprio`), `demo`, `dash`, plain menu |
+| `shell/bg_tasks.c`, `bg_tasks.h` | Asynchronous worker fork/pipe multiplexer for non-blocking `scan`, `clean`, `demo clean` |
+| `shell/event_bus.c`, `event_bus.h` | Unix socket server (`/tmp/haven.sock`), snapshot hydration, `haven_emit_event()` & JSON escaping |
+| `sched/sched.c`, `sched.h` | User-space scheduler, `timerfd`, `/proc/<pid>/stat` accounting, live `pause`/`resume`/`prio`/`kill` |
+| `sched/policy.c`, `policy.h` | Queue policies: RR, Priority (`--non-preemptive`, `500 ms` aging), 3-level MLFQ (`2000 ms` boost) |
+| `clean/clean.c`, `clean.h`, `clean_internal.h` | CLI parsing, sorting, reporting, double confirmation, TOCTOU check, quarantine integration |
+| `clean/clean_scan.c`, `sha256.c`, `sha256.h` | `nftw()` traversal, OS root blocklist, size + `4 KB` prefix + full SHA-256 deduplication, scoring |
+| `clean/clean_impact.c` | `/proc/*/fd` & `cwd` active file index, ELF/`#!` check, symlinks, crontab/`rc` refs, risk tiering |
+| `undo/quarantine.c`, `undo_cmds.c`, `undo.h`, `undo_internal.h` | Atomic `rename()` + `EXDEV` quarantine engine, `fsync()` batch log, `rm`/`mv`/`undo`/`redo`/`purge` |
+| `tui/tui.c`, `tui.h`, `tui_state.c`, `tui_state.h` | `ncurses` split-pane UI, active-first queue, 30s Gantt, storage bar, output capture, `F3` 8-section menu |
+| `dash/server.py`, `dash/static/{index.html,styles.css,app.js}` | Python HTTP + SSE bridge, dual theme UI, 3 live telemetry charts, Shell/Clean/Vault/Event panels, Recheck |
+| `tools/{cpu_burn.c,io_burn.c,fake_events.c}` | Configurable CPU/I/O workload generators and synthetic JSON socket streamer |
+| `start.sh`, `Makefile` | One-command stack launcher (`--port`, `--no-browser`, `--build`, `--test`) & C11 `-MMD -MP` build system |
+| `tests/*` | 8 automated test suites (`make test-all`) + `bench_sched.c` benchmark + `stubs.c` |
+| `README.md`, `PROJECT_DOCUMENTATION.md`, `Haven-Kernel-Documentation.docx`, `presentation.html`, `haven-kernel-presentation.pptx` | Quick start, complete technical documentation (Markdown & Word), and 13-slide interactive/PowerPoint presentations |
