@@ -8,6 +8,7 @@ build/
 *.exe
 __pycache__/
 *.pyc
+*.mp4
 
 # Editor / OS junk
 .vscode/

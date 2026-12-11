@@ -1,0 +1,1123 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Haven Kernel — Final Project Presentation</title>
+  <style>
+    :root {
+      --bg: #0a0a0c;
+      --surface: #111115;
+      --elevated: #18181e;
+      --border: #262630;
+      --text: #f1f1f4;
+      --muted: #a1a1aa;
+      --dim: #71717a;
+      --accent: #e4e4e7;
+      --accent-ink: #09090b;
+      --green: #5ec28f;
+      --green-bg: rgba(94, 194, 143, 0.12);
+      --amber: #d4a157;
+      --amber-bg: rgba(212, 161, 87, 0.12);
+      --blue: #8cb4e8;
+      --blue-bg: rgba(140, 180, 232, 0.12);
+      --red: #df7478;
+      --red-bg: rgba(223, 116, 120, 0.12);
+      --sans: "Inter", "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    :root[data-theme="light"] {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --elevated: #eef2f6;
+      --border: #d0d7de;
+      --text: #1c2128;
+      --muted: #57606a;
+      --dim: #6e7781;
+      --accent: #1c2128;
+      --accent-ink: #ffffff;
+      --green: #0a7a4b;
+      --green-bg: rgba(10, 122, 75, 0.10);
+      --amber: #a85c00;
+      --amber-bg: rgba(168, 92, 0, 0.10);
+      --blue: #1a5fb4;
+      --blue-bg: rgba(26, 95, 180, 0.10);
+      --red: #b71c3a;
+      --red-bg: rgba(183, 28, 58, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    .deck-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+    }
+
+    .hud {
+      height: 50px;
+      padding: 0 22px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .hud-left, .hud-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .hud-brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+    }
+
+    .hud-counter {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      padding: 3px 8px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--elevated);
+    }
+
+    .hud-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+
+    .hud-btn:hover { filter: brightness(1.12); }
+    .hud-btn.is-active {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .progress-track {
+      height: 3px;
+      background: var(--border);
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--green);
+      width: 8%;
+      transition: width 0.2s ease;
+    }
+
+    .stage-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 36px;
+      overflow-y: auto;
+    }
+
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 1120px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 38px 44px;
+      min-height: 540px;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .slide.is-active { display: flex; }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--green);
+      margin-bottom: 8px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 46px;
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 30px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 12px 0 0;
+      font-size: 18px;
+      line-height: 1.5;
+      color: var(--muted);
+      max-width: 820px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px 20px;
+    }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card p, .card li {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .card ul {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 4px;
+    }
+
+    .pill-green { background: var(--green-bg); color: var(--green); }
+    .pill-amber { background: var(--amber-bg); color: var(--amber); }
+    .pill-blue { background: var(--blue-bg); color: var(--blue); }
+    .pill-red { background: var(--red-bg); color: var(--red); }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .big-stat {
+      font-family: var(--mono);
+      font-size: 32px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+
+    .diagram-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+
+    svg text {
+      font-family: var(--sans);
+      fill: var(--text);
+    }
+
+    svg text.mono {
+      font-family: var(--mono);
+    }
+
+    .slide-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--dim);
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+
+    .notes-drawer {
+      display: none;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 12px 26px;
+      max-height: 150px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+
+    .notes-drawer.is-open { display: block; }
+    .notes-label {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--amber);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 4px;
+    }
+    .notes-body {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    .overview-modal {
+      display: none;
+      position: fixed;
+      inset: 50px 0 0 0;
+      background: rgba(10, 10, 12, 0.92);
+      padding: 24px;
+      overflow-y: auto;
+      z-index: 20;
+    }
+
+    .overview-modal.is-open { display: block; }
+
+    .overview-grid {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .overview-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--text);
+    }
+
+    .overview-card.is-current { border-color: var(--green); }
+    .overview-card:hover { background: var(--elevated); }
+
+    @media (max-width: 900px) {
+      .grid-2, .grid-3, .grid-4, .overview-grid { grid-template-columns: 1fr; }
+      .slide { padding: 24px; min-height: auto; }
+      h1 { font-size: 32px; }
+      h2 { font-size: 24px; }
+    }
+
+    @media print {
+      html, body { height: auto; overflow: visible; background: #fff; color: #000; }
+      .hud, .progress-track, .notes-drawer, .overview-modal { display: none !important; }
+      .stage { display: block; padding: 0; }
+      .slide {
+        display: flex !important;
+        page-break-after: always;
+        border: 1px solid #ccc;
+        min-height: 92vh;
+        margin-bottom: 16px;
+      }
+    }
+  </style>
+</head>
+<body>
+<div class="deck-shell">
+  <header class="hud">
+    <div class="hud-left">
+      <span class="hud-brand">Haven Kernel</span>
+      <span id="slide-counter" class="hud-counter">1 / 13</span>
+    </div>
+    <div class="hud-right">
+      <button id="prev-btn" class="hud-btn" type="button">Prev</button>
+      <button id="next-btn" class="hud-btn" type="button">Next</button>
+      <button id="notes-btn" class="hud-btn" type="button" title="Shortcut: N">Notes (N)</button>
+      <button id="grid-btn" class="hud-btn" type="button" title="Shortcut: G">Grid (G)</button>
+      <button id="theme-btn" class="hud-btn" type="button" title="Shortcut: T">Dark</button>
+    </div>
+  </header>
+  <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+
+  <div class="stage-wrap">
+    <main id="stage" class="stage">
+
+      <!-- SLIDE 1 -->
+      <section class="slide is-active" data-title="Title" data-notes="Introduce Haven Kernel as a systems programming project built in C11 with an integrated Python web dashboard. Highlight the clean split of responsibilities: Dev A (Hunnya Sarfraz) built the main poll() loop, POSIX shell engine, reversible quarantine, and ncurses TUI; Dev B (Ahmad Jahangir) built the user-space CPU scheduler, SmartClean analyzer, workload generators, and HTTP/SSE dashboard.">
+        <div>
+          <div class="eyebrow">Operating Systems &amp; Systems Programming Showcase</div>
+          <h1>Haven Kernel</h1>
+          <p class="subtitle">
+            A non-blocking C11 POSIX shell, user-space preemptive CPU scheduler, OS-safe storage analyzer,
+            reversible quarantine filesystem, interactive ncurses TUI, and live HTTP/SSE telemetry dashboard.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">Shell, Core Loop, Undo &amp; TUI <span class="pill pill-blue">Dev A</span></div>
+            <p><strong>Hunnya Sarfraz</strong> — <code>shell/</code>, <code>undo/</code>, <code>tui/</code>: non-blocking <code>poll()</code> loop, pipelines, atomic quarantine, and ncurses UI.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Scheduler, SmartClean &amp; Dash <span class="pill pill-green">Dev B</span></div>
+            <p><strong>Ahmad Jahangir</strong> — <code>sched/</code>, <code>clean/</code>, <code>dash/</code>, <code>tools/</code>: timerfd scheduler, SHA-256 cleaner, live SSE graphs.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Strict Engineering Standards <span class="pill pill-amber">C11</span></div>
+            <p>Zero warnings under <code>-std=c11 -Wall -Wextra -Werror</code>, AddressSanitizer clean, and <strong>8 automated test suites</strong>.</p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Controls: Left/Right Arrows, Space | N: Speaker Notes | G: Slide Grid | T: Theme | Ctrl+P: Export PDF</span>
+          <span>Slide 1 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 2 -->
+      <section class="slide" data-title="The Problem" data-notes="Start with why Haven exists. Standard shells execute blindly: one accidental 'rm -rf' deletes files forever, disk cleanup tools can delete files held open by running processes or OS paths, and OS CPU scheduling happens invisibly inside kernel space where students cannot switch algorithms live.">
+        <div>
+          <div class="eyebrow">01 / Motivation &amp; Problem Statement</div>
+          <h2>Why Standard Shells Fall Short</h2>
+          <p class="subtitle">Classic Unix shells leave three critical gaps across process visibility, storage safety, and observability.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">Irreversible Destructive Ops <span class="pill pill-red">Risk</span></div>
+            <p><code>unlink()</code> via <code>rm</code> or cleanup scripts removes directory entries immediately with no transactional rollback or crash-safe undo log.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Unsafe Cleanup &amp; Slow Hashing <span class="pill pill-amber">Disk I/O</span></div>
+            <p>Naive cleaners risk deleting active files open in running processes, system packages, or wasting I/O hashing unique files in full.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Opaque Kernel Scheduling <span class="pill pill-blue">Visibility</span></div>
+            <p>Users cannot switch policies (RR, Priority, MLFQ) on live jobs or watch per-second CPU Gantt slices and turnaround metrics in real time.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Haven's Core Goal</div>
+          <p>Unite a full POSIX job-control shell, live preemptive scheduler, OS-guarded cleaner, atomic quarantine vault, and real-time TUI + Web telemetry cockpit under one decoupled architecture.</p>
+        </div>
+
+        <div class="slide-foot">
+          <span>Problem Framing -> Haven Design Goals</span>
+          <span>Slide 2 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 3 -->
+      <section class="slide" data-title="Architecture" data-notes="Walk through the core architectural decision: one single-threaded poll() loop in shell/main.c. Every OS event arrives on a file descriptor—TTY stdin, two signal self-pipes (SIGCHLD and SIGWINCH), scheduler timerfd, background smartclean worker pipes, and the Unix domain socket /tmp/haven.sock. All modules emit JSON events to haven_emit_event() so the UI never couples to kernel internals.">
+        <div>
+          <div class="eyebrow">02 / System Architecture</div>
+          <h2>Single-Threaded <code>poll()</code> Event Loop &amp; IPC Bus</h2>
+          <p class="subtitle">Five non-blocking descriptor sources drive all subsystems without multithreaded lock contention.</p>
+        </div>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 980 260" width="100%" height="230" role="img" aria-label="Haven Kernel poll() event loop diagram">
+            <rect x="20" y="16" width="170" height="40" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="105" y="40" text-anchor="middle" font-size="13" font-weight="600">STDIN / PTY Input</text>
+
+            <rect x="210" y="16" width="170" height="40" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="295" y="40" text-anchor="middle" font-size="13" font-weight="600">SIGCHLD / WINCH Pipes</text>
+
+            <rect x="400" y="16" width="170" height="40" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="485" y="40" text-anchor="middle" font-size="13" font-weight="600">Scheduler timerfd</text>
+
+            <rect x="590" y="16" width="170" height="40" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="675" y="40" text-anchor="middle" font-size="13" font-weight="600">BG Worker Pipes</text>
+
+            <rect x="780" y="16" width="180" height="40" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="870" y="40" text-anchor="middle" font-size="13" font-weight="600">/tmp/haven.sock</text>
+
+            <line x1="105" y1="56" x2="490" y2="105" stroke="var(--muted)" stroke-width="1.5"/>
+            <line x1="295" y1="56" x2="490" y2="105" stroke="var(--muted)" stroke-width="1.5"/>
+            <line x1="485" y1="56" x2="490" y2="105" stroke="var(--green)" stroke-width="1.8"/>
+            <line x1="675" y1="56" x2="490" y2="105" stroke="var(--muted)" stroke-width="1.5"/>
+            <line x1="870" y1="56" x2="490" y2="105" stroke="var(--blue)" stroke-width="1.8"/>
+
+            <rect x="220" y="105" width="540" height="48" rx="8" fill="var(--green-bg)" stroke="var(--green)"/>
+            <text x="490" y="134" text-anchor="middle" font-size="15" font-weight="700">Main poll() Multiplexer (shell/main.c) + Event Bus (haven_emit_event)</text>
+
+            <line x1="280" y1="153" x2="115" y2="196" stroke="var(--border)" stroke-width="1.6"/>
+            <line x1="420" y1="153" x2="355" y2="196" stroke="var(--border)" stroke-width="1.6"/>
+            <line x1="560" y1="153" x2="605" y2="196" stroke="var(--border)" stroke-width="1.6"/>
+            <line x1="700" y1="153" x2="855" y2="196" stroke="var(--blue)" stroke-width="1.8"/>
+
+            <rect x="25" y="196" width="180" height="48" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="115" y="218" text-anchor="middle" font-size="13" font-weight="700">Shell &amp; Jobs</text>
+            <text x="115" y="235" text-anchor="middle" font-size="11" class="mono">fork/pipe/tcsetpgrp</text>
+
+            <rect x="255" y="196" width="200" height="48" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="355" y="218" text-anchor="middle" font-size="13" font-weight="700">CPU Scheduler</text>
+            <text x="355" y="235" text-anchor="middle" font-size="11" class="mono">SIGSTOP / SIGCONT</text>
+
+            <rect x="505" y="196" width="200" height="48" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="605" y="218" text-anchor="middle" font-size="13" font-weight="700">SmartClean + Undo</text>
+            <text x="605" y="235" text-anchor="middle" font-size="11" class="mono">nftw / SHA256 / rename</text>
+
+            <rect x="755" y="196" width="205" height="48" rx="6" fill="var(--blue-bg)" stroke="var(--blue)"/>
+            <text x="857" y="218" text-anchor="middle" font-size="13" font-weight="700">TUI + Web Dash</text>
+            <text x="857" y="235" text-anchor="middle" font-size="11" class="mono">ncurses &amp; HTTP/SSE</text>
+          </svg>
+        </div>
+
+        <div class="slide-foot">
+          <span>Frozen API Contracts: include/events.h, include/haven_types.h, include/module_api.h</span>
+          <span>Slide 3 / 13</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 4: WHOLE FLOW DIAGRAM -->
+      <section class="slide" data-title="End-to-End Flow Diagram" data-notes="Trace the full lifecycle across all four major operations from left to right. Every user command enters via STDIN or the F3 menu into poll() -> parser -> dispatcher, forks or executes the right OS subsystem (POSIX pipeline, timerfd scheduler, SmartClean worker, or Quarantine rename), and always converges back through haven_emit_event() so both the in-process TUI and Web Dashboard update simultaneously.">
+        <div>
+          <div class="eyebrow">02B / Complete Operational Flow</div>
+          <h2>End-to-End Flow Across All Operations</h2>
+          <p class="subtitle">How commands, signals, storage cleanups, and telemetry move from user input to live UI updates.</p>
+        </div>
+
+        <div class="diagram-box" style="padding:10px 12px;">
+          <svg viewBox="0 0 1040 330" width="100%" height="310" role="img" aria-label="End-to-end operational flow diagram of Haven Kernel">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/>
+              </marker>
+              <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--green)"/>
+              </marker>
+              <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--blue)"/>
+              </marker>
+              <marker id="arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--amber)"/>
+              </marker>
+              <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--red)"/>
+              </marker>
+            </defs>
+
+            <!-- Left Input Hub -->
+            <rect x="12" y="88" width="142" height="148" rx="8" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="83" y="122" text-anchor="middle" font-size="13" font-weight="700">1. Input &amp; Parse</text>
+            <text x="83" y="144" text-anchor="middle" font-size="11" class="mono">TTY / F3 Menu</text>
+            <text x="83" y="164" text-anchor="middle" font-size="11" class="mono">poll() Loop</text>
+            <text x="83" y="184" text-anchor="middle" font-size="11" class="mono">parser_parse()</text>
+            <text x="83" y="208" text-anchor="middle" font-size="10.5" fill="var(--muted)">Dispatch by type</text>
+
+            <!-- Fan out connectors -->
+            <line x1="154" y1="120" x2="198" y2="42" stroke="var(--blue)" stroke-width="1.6" marker-end="url(#arr-b)"/>
+            <line x1="154" y1="148" x2="198" y2="118" stroke="var(--green)" stroke-width="1.6" marker-end="url(#arr-g)"/>
+            <line x1="154" y1="178" x2="198" y2="194" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#arr-a)"/>
+            <line x1="154" y1="206" x2="198" y2="270" stroke="var(--red)" stroke-width="1.6" marker-end="url(#arr-r)"/>
+
+            <!-- LANE 1: Shell Engine -->
+            <rect x="202" y="14" width="175" height="54" rx="6" fill="var(--blue-bg)" stroke="var(--blue)"/>
+            <text x="289" y="36" text-anchor="middle" font-size="12" font-weight="700">Shell: a | b &gt; f &amp;</text>
+            <text x="289" y="54" text-anchor="middle" font-size="10.5" class="mono">executor_run()</text>
+            <line x1="377" y1="41" x2="405" y2="41" stroke="var(--blue)" stroke-width="1.5" marker-end="url(#arr-b)"/>
+
+            <rect x="409" y="14" width="185" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="501" y="36" text-anchor="middle" font-size="11.5" font-weight="600">fork + pipe + dup2</text>
+            <text x="501" y="54" text-anchor="middle" font-size="10.5" class="mono">setpgid / tcsetpgrp</text>
+            <line x1="594" y1="41" x2="622" y2="41" stroke="var(--blue)" stroke-width="1.5" marker-end="url(#arr-b)"/>
+
+            <rect x="626" y="14" width="188" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="720" y="36" text-anchor="middle" font-size="11.5" font-weight="600">SIGCHLD Self-Pipe</text>
+            <text x="720" y="54" text-anchor="middle" font-size="10.5" class="mono">waitpid() -&gt; shell evt</text>
+
+            <!-- LANE 2: CPU Scheduler -->
+            <rect x="202" y="90" width="175" height="54" rx="6" fill="var(--green-bg)" stroke="var(--green)"/>
+            <text x="289" y="112" text-anchor="middle" font-size="12" font-weight="700">Sched: run / demo</text>
+            <text x="289" y="130" text-anchor="middle" font-size="10.5" class="mono">sched_cmd_run()</text>
+            <line x1="377" y1="117" x2="405" y2="117" stroke="var(--green)" stroke-width="1.5" marker-end="url(#arr-g)"/>
+
+            <rect x="409" y="90" width="185" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="501" y="112" text-anchor="middle" font-size="11.5" font-weight="600">Child raise(SIGSTOP)</text>
+            <text x="501" y="130" text-anchor="middle" font-size="10.5" class="mono">timerfd tick + /proc</text>
+            <line x1="594" y1="117" x2="622" y2="117" stroke="var(--green)" stroke-width="1.5" marker-end="url(#arr-g)"/>
+
+            <rect x="626" y="90" width="188" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="720" y="112" text-anchor="middle" font-size="11.5" font-weight="600">SIGCONT / SIGSTOP</text>
+            <text x="720" y="130" text-anchor="middle" font-size="10.5" class="mono">RR / Prio / MLFQ evt</text>
+
+            <!-- LANE 3: SmartClean -->
+            <rect x="202" y="166" width="175" height="54" rx="6" fill="var(--amber-bg)" stroke="var(--amber)"/>
+            <text x="289" y="188" text-anchor="middle" font-size="12" font-weight="700">Clean: scan / clean</text>
+            <text x="289" y="206" text-anchor="middle" font-size="10.5" class="mono">bg_tasks worker</text>
+            <line x1="377" y1="193" x2="405" y2="193" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#arr-a)"/>
+
+            <rect x="409" y="166" width="185" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="501" y="188" text-anchor="middle" font-size="11.5" font-weight="600">nftw() + 3-Stage SHA</text>
+            <text x="501" y="206" text-anchor="middle" font-size="10.5" class="mono">Size -&gt; 4KB -&gt; Full</text>
+            <line x1="594" y1="193" x2="622" y2="193" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#arr-a)"/>
+
+            <rect x="626" y="166" width="188" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="720" y="188" text-anchor="middle" font-size="11.5" font-weight="600">OS &amp; /proc/*/fd Guard</text>
+            <text x="720" y="206" text-anchor="middle" font-size="10.5" class="mono">SAFE -&gt; Quarantine</text>
+
+            <!-- Cross-link SmartClean SAFE -> Quarantine -->
+            <line x1="720" y1="220" x2="720" y2="238" stroke="var(--red)" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arr-r)"/>
+
+            <!-- LANE 4: Undo & Quarantine -->
+            <rect x="202" y="242" width="175" height="54" rx="6" fill="var(--red-bg)" stroke="var(--red)"/>
+            <text x="289" y="264" text-anchor="middle" font-size="12" font-weight="700">Undo: rm / mv / restore</text>
+            <text x="289" y="282" text-anchor="middle" font-size="10.5" class="mono">undo/quarantine.c</text>
+            <line x1="377" y1="269" x2="405" y2="269" stroke="var(--red)" stroke-width="1.5" marker-end="url(#arr-r)"/>
+
+            <rect x="409" y="242" width="185" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="501" y="264" text-anchor="middle" font-size="11.5" font-weight="600">rename() / EXDEV</text>
+            <text x="501" y="282" text-anchor="middle" font-size="10.5" class="mono">~/.haven/quarantine</text>
+            <line x1="594" y1="269" x2="622" y2="269" stroke="var(--red)" stroke-width="1.5" marker-end="url(#arr-r)"/>
+
+            <rect x="626" y="242" width="188" height="54" rx="6" fill="var(--elevated)" stroke="var(--border)"/>
+            <text x="720" y="264" text-anchor="middle" font-size="11.5" font-weight="600">fsync() Batch Log</text>
+            <text x="720" y="282" text-anchor="middle" font-size="10.5" class="mono">restore / redo / purge</text>
+
+            <!-- Merge into Event Bus & UIs -->
+            <line x1="814" y1="41" x2="858" y2="112" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"/>
+            <line x1="814" y1="117" x2="858" y2="132" stroke="var(--green)" stroke-width="1.5" marker-end="url(#arr-g)"/>
+            <line x1="814" y1="193" x2="858" y2="178" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#arr-a)"/>
+            <line x1="814" y1="269" x2="858" y2="210" stroke="var(--red)" stroke-width="1.5" marker-end="url(#arr-r)"/>
+
+            <rect x="862" y="42" width="166" height="96" rx="8" fill="var(--elevated)" stroke="var(--green)"/>
+            <text x="945" y="72" text-anchor="middle" font-size="12.5" font-weight="700">ncurses TUI</text>
+            <text x="945" y="92" text-anchor="middle" font-size="10.5" class="mono">haven_emit_event()</text>
+            <text x="945" y="110" text-anchor="middle" font-size="10.5" class="mono">Queue + 30s Gantt</text>
+            <text x="945" y="126" text-anchor="middle" font-size="10.5" class="mono">F3 Menu + Log</text>
+
+            <rect x="862" y="168" width="166" height="114" rx="8" fill="var(--blue-bg)" stroke="var(--blue)"/>
+            <text x="945" y="196" text-anchor="middle" font-size="12.5" font-weight="700">Web Dashboard</text>
+            <text x="945" y="216" text-anchor="middle" font-size="10.5" class="mono">/tmp/haven.sock</text>
+            <text x="945" y="234" text-anchor="middle" font-size="10.5" class="mono">dash/server.py (SSE)</text>
+            <text x="945" y="252" text-anchor="middle" font-size="10.5" class="mono">60s SVG + Risk Donut</text>
+            <text x="945" y="268" text-anchor="middle" font-size="10.5" class="mono">Shell + Vault Panels</text>
+          </svg>
+        </div>
+
+        <div class="slide-foot">
+          <span>Every operation feeds the same JSON bus -> zero UI coupling</span>
+          <span>Slide 4 / 13</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5 -->
+      <section class="slide" data-title="Shell Engine" data-notes="Explain how the shell engine avoids classic UNIX signal pitfalls. Using the self-pipe trick means our SIGCHLD handler only performs a single async-signal-safe write(). In addition, long-running cleanups use bg_tasks.c so the TUI remains interactive while SmartClean scans tens of thousands of files.">
+        <div>
+          <div class="eyebrow">03 / Module 1 — POSIX Shell Engine</div>
+          <h2>Pipelines, Redirections &amp; Async Job Control</h2>
+          <p class="subtitle">Full POSIX execution semantics in <code>shell/parser.c</code>, <code>executor.c</code>, <code>jobs.c</code>, and <code>bg_tasks.c</code>.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Parser &amp; Multi-Stage Pipelines <span class="pill pill-blue">fork + pipe + dup2</span></div>
+            <ul>
+              <li>Tokenizes quotes, escapes, <code>$?</code> exit status, pipelines (<code>a | b | c</code>), redirections (<code>&lt;</code>, <code>&gt;</code>, <code>&gt;&gt;</code>, <code>2&gt;</code>), and background <code>&amp;</code>.</li>
+              <li>Builtins run in-process (<code>cd</code>, <code>jobs</code>, <code>fg</code>, <code>bg</code>, <code>kill</code>) while external stages wire descriptors via <code>pipe()</code> + <code>dup2()</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Process Groups &amp; Self-Pipe Safety <span class="pill pill-green">Signals</span></div>
+            <ul>
+              <li>Every pipeline gets its own group via <code>setpgid()</code>; interactive jobs claim the terminal via <code>tcsetpgrp()</code> and restore saved <code>termios</code>.</li>
+              <li><code>SIGCHLD</code> writes 1 byte to an async-safe self-pipe; <code>poll()</code> wakes and reaps via <code>waitpid(-1, WNOHANG|WUNTRACED|WCONTINUED)</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Non-Blocking Background Task Multiplexer (<code>shell/bg_tasks.c</code>)</div>
+          <p>Commands like <code>scan</code> and <code>clean</code> fork an asynchronous worker connected via two non-blocking pipes: one for formatted user reports and one forwarding child JSON events straight into the live TUI and Web Dashboard.</p>
+        </div>
+
+        <div class="slide-foot">
+          <span>Live Demo Command: demo shell (runs 3-stage pipe, &gt;/&gt;&gt;/&lt; redir, &amp; job + SIGSTOP + bg)</span>
+          <span>Slide 4 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5 -->
+      <section class="slide" data-title="CPU Scheduler" data-notes="Emphasize the clever pre-exec barrier in sched/sched.c: right after fork(), the child calls raise(SIGSTOP) before execvp(). That eliminates race conditions and puts every process under Haven's timerfd quantum control. Mention the 3 policies: RR, Priority (with 500ms starvation aging), and 3-level MLFQ (Q0=1x, Q1=2x, Q2=4x quantum with 2000ms boost).">
+        <div>
+          <div class="eyebrow">04 / Module 2 — User-Space Preemptive CPU Scheduler</div>
+          <h2>Real OS Process Scheduling via <code>timerfd</code> &amp; Signals</h2>
+          <p class="subtitle">Schedule, preempt, pause, reprioritize, and measure real Linux processes in user space.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">Round Robin (<code>rr</code>) <span class="pill pill-blue">10-5000 ms</span></div>
+            <p>FIFO ready queue rotating at each <code>timerfd</code> tick. Configurable live via <code>rr [ms]</code> (default <code>100 ms</code>).</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Priority + Aging <span class="pill pill-amber">500 ms aging</span></div>
+            <p>Preemptive or <code>--non-preemptive</code> (`0` = highest). Improves ready effective priority by <code>1</code> per <code>500 ms</code> waited.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">3-Level MLFQ <span class="pill pill-green">2000 ms boost</span></div>
+            <p><code>Q0</code> (1x), <code>Q1</code> (2x), <code>Q2</code> (4x base quantum). Full-slice demotion + <code>2000 ms</code> anti-starvation priority boost.</p>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Zero-Race Control Loop (<code>sched/sched.c</code>)</div>
+            <p>Child executes <code>raise(SIGSTOP)</code> pre-<code>execvp()</code>; parent tracks <code>initial_stop_pending</code>, dispatches with <code>SIGCONT</code>, preempts with <code>SIGSTOP</code>, and reads kernel <code>utime+stime</code> from <code>/proc/&lt;pid&gt;/stat</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Interactive Process Controls</div>
+            <p>During live demos (<code>demo sched</code> spawns 5 jobs for 6s-40s), manipulate jobs mid-flight: <code>pause</code>, <code>resume [all]</code>, <code>setprio lowest 1</code>, <code>kill</code>, <code>queue</code>, <code>stats</code>.</p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Metrics Tracked: CPU time, Wait time, Response latency, Turnaround time, Context switches</span>
+          <span>Slide 5 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 6 -->
+      <section class="slide" data-title="SmartClean" data-notes="Explain both speed and safety here. Speed comes from 3-stage deduplication: size bucketing, then a 4 KB prefix SHA-256 check, then full-file SHA-256 only on prefix matches. Safety comes from hardcoded OS protected paths (/etc, /usr, /boot, /proc, /sys...), /proc/*/fd open-file inode indexing, and TOCTOU re-stat validation.">
+        <div>
+          <div class="eyebrow">05 / Module 3 — SmartClean Storage Analyzer</div>
+          <h2>Fast Duplicate Detection &amp; Multi-Layer OS Protection</h2>
+          <p class="subtitle">Traverses filesystems with <code>nftw()</code> while refusing to touch OS roots or active files.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">3-Stage SHA-256 Pipeline <span class="pill pill-green">Low I/O</span></div>
+            <ul>
+              <li><strong>Stage 1 (Size Bucketing):</strong> Unique byte sizes are skipped immediately.</li>
+              <li><strong>Stage 2 (4 KB Prefix Hash):</strong> Hash only the head block of same-size files.</li>
+              <li><strong>Stage 3 (Full SHA-256):</strong> Read whole files only when 4 KB prefixes match.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">4-Tier Risk Scoring &amp; Safety <span class="pill pill-red">OS Safe</span></div>
+            <ul>
+              <li><strong>Protected Roots:</strong> Refuses <code>/</code>, <code>/bin</code>, <code>/sbin</code>, <code>/lib*</code>, <code>/usr</code>, <code>/etc</code>, <code>/boot</code>, <code>/proc</code>, <code>/sys</code>, <code>/var/lib</code>.</li>
+              <li><strong>Active File Guard:</strong> Indexes <code>/proc/*/fd</code> &amp; <code>cwd</code> by <code>(dev, ino)</code> -> marks open files <code>BLOCKED</code>.</li>
+              <li><strong>Deep Checks:</strong> ELF/shebang binaries, crontab/rc refs, <code>.env</code> secrets, package files, TOCTOU re-<code>stat()</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Risk Tiers: <code>SAFE</code> | <code>CAUTION</code> | <code>SENSITIVE</code> | <code>BLOCKED</code></div>
+          <p><code>clean</code> only quarantines <code>SAFE</code> files (scored by Category + Age Band + Location) and routes every removal through <code>haven_quarantine_path()</code> — never raw <code>unlink()</code>.</p>
+        </div>
+
+        <div class="slide-foot">
+          <span>Short Commands: scan [.|cache|downloads|tmp]  |  clean [.|cache|downloads|tmp]</span>
+          <span>Slide 6 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 7 -->
+      <section class="slide" data-title="Undo &amp; Quarantine" data-notes="Show how Dev A's undo layer turns every destructive operation into a reversible transaction. Even regular shell commands like 'rm' and 'mv' are intercepted. Mention fsync() crash durability tested by killing Haven mid-session with SIGKILL in test_undo.">
+        <div>
+          <div class="eyebrow">06 / Module 4 — Reversible Quarantine &amp; Undo Vault</div>
+          <h2>Every Delete &amp; Move Is Atomic and Reversible</h2>
+          <p class="subtitle">Intercepts <code>rm</code>, <code>mv</code>, and <code>smartclean --apply</code> into <code>~/.haven/quarantine/</code>.</p>
+        </div>
+
+        <div class="grid-4">
+          <div class="card">
+            <div class="card-title">1. Intercept</div>
+            <p>Builtins <code>rm</code>, <code>mv</code>, and SmartClean never unlink files directly.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">2. Atomic Move</div>
+            <p>O(1) POSIX <code>rename()</code> inside same mount, with <code>EXDEV</code> copy fallback across filesystems.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">3. Durable Log</div>
+            <p>Batch metadata (<code>qid</code>, <code>batch_id</code>, <code>mode</code>, size) flushed via <code>fsync()</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">4. Restore / Purge</div>
+            <p><code>restore</code> (or <code>undo</code>) reverses full batches safely; <code>redo</code> &amp; retention <code>purge</code> manage space.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Collision-Safe Restoration &amp; Verification</div>
+          <p>Automatically recreates missing parent directories and resolves occupied destination paths safely (e.g. <code>.restored</code> suffix) instead of overwriting newer user data. Tested against forced <code>SIGKILL</code> crash survival.</p>
+        </div>
+
+        <div class="slide-foot">
+          <span>Commands: trash (list) | restore | redo | purge [days] | demo undo</span>
+          <span>Slide 7 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 8 -->
+      <section class="slide" data-title="TUI &amp; Web Dashboard" data-notes="Highlight how the JSON event bus drives two independent live UIs at once: our in-process ncurses TUI inside the terminal and an external zero-dependency Python HTTP + Server-Sent Events server reading /tmp/haven.sock. Mention the latest additions: full TUI metrics + active-first sorting, and the Web Dashboard's 3 SVG telemetry graphs + Recheck Connection endpoint.">
+        <div>
+          <div class="eyebrow">07 / Modules 5 &amp; 6 — Live TUI &amp; Web Telemetry Dashboard</div>
+          <h2>Dual Real-Time Observers Over One JSON Stream</h2>
+          <p class="subtitle">Zero coupling: subsystems emit structured events; TUI and browser visualize them live.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Interactive <code>ncurses</code> TUI (<code>tui/tui.c</code>) <span class="pill pill-green">In-Process</span></div>
+            <ul>
+              <li><strong>Active-First Queue:</strong> Shows <code>PID</code>, <code>NAME</code>, <code>PRI</code>, <code>STATE</code>, <code>CPU(ms)</code>, <code>WAIT(ms)</code>, <code>SW</code>, plus completed-job <code>AvgW</code>/<code>AvgT</code>.</li>
+              <li><strong>30s Gantt + Storage Bar:</strong> Live <code>#</code>/<code>.</code> CPU slice bar and quarantine counter.</li>
+              <li><strong>Full <code>F3</code> Menu:</strong> One-keypress access to all 6 modules, demos, and process controls; <code>F2</code> plain toggle; <code>Ctrl+L</code> redraw.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Web Dashboard (<code>dash/server.py</code>) <span class="pill pill-blue">HTTP + SSE</span></div>
+            <ul>
+              <li><strong>3 Live Graphs:</strong> 60s Scheduler Throughput SVG, CPU vs. Wait stacked bars, SmartClean Risk Donut + Category distribution.</li>
+              <li><strong>All-Module Panels:</strong> KPI Strip, Queue Table, 30s Gantt, Shell Engine &amp; Job Log, SmartClean Filter, Undo Vault Log, Live SSE Feed.</li>
+              <li><strong>Recheck Connection:</strong> <code>POST /api/recheck</code> actively probes <code>/tmp/haven.sock</code> and resyncs state.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Zero External Web Dependencies: Pure Python 3 ThreadingHTTPServer + Vanilla HTML/CSS/SVG/JS</span>
+          <span>Slide 8 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 9 -->
+      <section class="slide" data-title="Live Demo Plan" data-notes="Use this exact 4-step script during your presentation so everything runs smoothly without typing complicated commands or PIDs.">
+        <div>
+          <div class="eyebrow">08 / Live Presentation Playbook</div>
+          <h2>Step-by-Step 3-Minute Demo Flow</h2>
+          <p class="subtitle">Run everything via the one-command launcher <code>./start.sh</code> and the <code>F3</code> choice menu.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Step 1 — Launch Full Stack <span class="pill pill-blue">./start.sh</span></div>
+            <p>Starts <code>dash/server.py</code> on <code>http://127.0.0.1:8080</code>, opens the browser, and launches Haven TUI connected via <code>/tmp/haven.sock</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Step 2 — Shell Engine <span class="pill pill-green">F3 -> 2 -> 1</span></div>
+            <p>Runs <code>demo shell</code>: multi-stage pipe <code>printf | sort | tr</code>, file redirections, and <code>&amp;</code> job control — reflected in the <strong>Shell Engine</strong> dashboard panel.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Step 3 — Scheduler + Graphs <span class="pill pill-amber">F3 -> 1 -> 1</span></div>
+            <p>Spawns 5 CPU+I/O processes (6s-40s). Switch policies live (<code>rr 100</code>, <code>prio</code>, <code>mlfq 60</code>) and use <code>F3 -> 6</code> (<code>pause</code>, <code>setprio lowest 1</code>, <code>resume</code>).</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Step 4 — SmartClean + Undo <span class="pill pill-red">demo undo</span></div>
+            <p>Inspect the <strong>SmartClean Risk Donut</strong> (<code>SAFE</code> vs <code>BLOCKED</code>), then showcase <code>mv</code>/<code>rm</code> -> <code>trash</code> -> <code>restore</code> in the <strong>Vault Log</strong>.</p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Backup: ./build/fake_events simulates live telemetry anytime if running standalone</span>
+          <span>Slide 9 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 10 -->
+      <section class="slide" data-title="Testing &amp; Verification" data-notes="Point out that quality is verified automatically—not manually. Every commit compiles under strict C11 flags with -Werror and passes all 8 test suites plus AddressSanitizer / UndefinedBehaviorSanitizer.">
+        <div>
+          <div class="eyebrow">09 / Evidence &amp; Quality Assurance</div>
+          <h2>Automated Verification Across All Subsystems</h2>
+          <p class="subtitle">Compiled with <code>-std=c11 -Wall -Wextra -Werror -MMD -MP</code> and validated under <code>ASAN=1</code>.</p>
+        </div>
+
+        <div class="grid-4">
+          <div class="card">
+            <div class="big-stat">8</div>
+            <p>Automated Test Suites (<code>make test-all</code>)</p>
+          </div>
+          <div class="card">
+            <div class="big-stat">0</div>
+            <p>Compiler Warnings (<code>-Werror</code> enforced)</p>
+          </div>
+          <div class="card">
+            <div class="big-stat">ASan</div>
+            <p>Clean memory &amp; UB sanitizer pass</p>
+          </div>
+          <div class="card">
+            <div class="big-stat">PTY</div>
+            <p>Real pseudo-terminal tests for TUI &amp; TOCTOU</p>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Core &amp; Security Suites</div>
+            <ul>
+              <li><code>test_unit_portable</code> — SHA-256 NIST vectors, policy aging/boost, JSON escaping.</li>
+              <li><code>test_sched</code> — RR/Priority/MLFQ preemption, burst-spawn races, live pause/prio/kill.</li>
+              <li><code>test_clean</code> — OS path blocklist, PTY confirmation, TOCTOU guards.</li>
+              <li><code>test_integration_smoke</code> — Full Dev A shell + Dev B sched/clean smoke flow.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Shell, Durability &amp; UI Suites</div>
+            <ul>
+              <li><code>test_shell_parser</code> — Pipelines, quotes, escapes, redirections, syntax errors.</li>
+              <li><code>test_undo</code> — Batch quarantine, <code>rm -r</code>, collisions, <code>mv</code> undo, <code>SIGKILL</code> durability.</li>
+              <li><code>test_tui</code> — 30s Gantt model + interactive ncurses PTY &amp; <code>SIGWINCH</code> resize.</li>
+              <li><code>test_dash</code> — HTTP assets, 60s timeseries, <code>/api/recheck</code>, and SSE <code>/events</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Run Anytime: make test-all  |  make clean &amp;&amp; make test-all ASAN=1</span>
+          <span>Slide 10 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 11 -->
+      <section class="slide" data-title="Design Trade-offs" data-notes="Instructors love seeing engineering maturity: what trade-offs did we make and why? Mention single-threaded poll() vs pthreads, user-space SIGSTOP/SIGCONT timing granularity, and strict module boundaries across a 2-developer workflow.">
+        <div>
+          <div class="eyebrow">10 / Engineering Decisions</div>
+          <h2>Key Architectural Trade-offs</h2>
+          <p class="subtitle">Deliberate systems design choices balancing reliability, determinism, and modularity.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title"><code>poll()</code> Event Loop vs Threads</div>
+            <p><strong>Choice:</strong> Single-threaded <code>poll()</code> + worker processes.<br><br><strong>Why:</strong> Eliminates shared-memory mutex deadlocks around ncurses and signal handlers while keeping I/O responsive.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">User-Space Signal Scheduling</div>
+            <p><strong>Choice:</strong> <code>SIGSTOP</code>/<code>SIGCONT</code> + <code>timerfd</code>.<br><br><strong>Why:</strong> Preempts unmodified Linux binaries safely without patching kernel modules, at the cost of millisecond signal latency.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">Frozen Contracts &amp; JSON Bus</div>
+            <p><strong>Choice:</strong> Frozen <code>include/</code> headers + Unix socket JSON.<br><br><strong>Why:</strong> Two developers can iterate independently while testing modules standalone via <code>stubs.c</code>.</p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Clean Separation: Shell/Undo/TUI (Dev A) &lt;-&gt; Sched/Clean/Dash (Dev B)</span>
+          <span>Slide 11 / 12</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 12 -->
+      <section class="slide" data-title="Instructor Q&amp;A Backup" data-notes="Keep this slide ready as a quick reference sheet during Q&A.">
+        <div>
+          <div class="eyebrow">11 / Backup Reference</div>
+          <h2>Instructor Q&amp;A Cheatsheet</h2>
+          <p class="subtitle">Concise technical answers to expected systems questions.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Why self-pipe for <code>SIGCHLD</code>?</div>
+            <p>Signal handlers can only call async-signal-safe functions like <code>write()</code>. Writing 1 byte wakes <code>poll()</code> so <code>waitpid()</code> runs safely in normal execution context.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">How is open-file blocking implemented?</div>
+            <p><code>clean_impact.c</code> scans <code>/proc/&lt;pid&gt;/fd</code> and <code>/proc/&lt;pid&gt;/cwd</code>, matching <code>(st_dev, st_ino)</code> against candidate files to flag active files <code>BLOCKED</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">What stops a child racing before dispatch?</div>
+            <p>After <code>fork()</code>, the scheduler child executes <code>raise(SIGSTOP)</code> prior to <code>execvp()</code>, waiting in <code>initial_stop_pending</code> until explicitly dispatched.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">What if quarantine crosses filesystems?</div>
+            <p><code>rename()</code> runs O(1) on the same mount; on <code>EXDEV</code>, <code>quarantine.c</code> safely copies data + metadata to <code>~/.haven/quarantine</code>, verifies, and unlinks source.</p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Repository: Base2Dev/haven-kernel  |  Launcher: ./start.sh  |  Tests: make test-all</span>
+          <span>Slide 12 / 12</span>
+        </div>
+      </section>
+
+    </main>
+
+    <aside id="notes-drawer" class="notes-drawer">
+      <div class="notes-label">Speaker Notes</div>
+      <p id="notes-body" class="notes-body"></p>
+    </aside>
+  </div>
+</div>
+
+<div id="overview-modal" class="overview-modal" aria-label="Slide overview">
+  <div id="overview-grid" class="overview-grid"></div>
+</div>
+
+<script>
+(() => {
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const counterEl = document.getElementById("slide-counter");
+  const progressEl = document.getElementById("progress-fill");
+  const prevBtn = document.getElementById("prev-btn");
+  const nextBtn = document.getElementById("next-btn");
+  const notesBtn = document.getElementById("notes-btn");
+  const notesDrawer = document.getElementById("notes-drawer");
+  const notesBody = document.getElementById("notes-body");
+  const gridBtn = document.getElementById("grid-btn");
+  const overviewModal = document.getElementById("overview-modal");
+  const overviewGrid = document.getElementById("overview-grid");
+  const themeBtn = document.getElementById("theme-btn");
+
+  let index = 0;
+
+  function renderSlide(nextIdx) {
+    index = Math.max(0, Math.min(slides.length - 1, nextIdx));
+    slides.forEach((s, i) => {
+      s.classList.toggle("is-active", i === index);
+      const footNum = s.querySelector(".slide-foot span:last-child");
+      if (footNum) footNum.textContent = `Slide ${i + 1} / ${slides.length}`;
+    });
+    counterEl.textContent = `${index + 1} / ${slides.length}`;
+    progressEl.style.width = `${(((index + 1) / slides.length) * 100).toFixed(1)}%`;
+    notesBody.textContent = slides[index].dataset.notes || "";
+    prevBtn.disabled = index === 0;
+    nextBtn.disabled = index === slides.length - 1;
+    location.hash = `#${index + 1}`;
+    renderOverview();
+  }
+
+  function renderOverview() {
+    overviewGrid.innerHTML = slides
+      .map((s, i) => {
+        const title = s.dataset.title || `Slide ${i + 1}`;
+        return `<button class="overview-card ${i === index ? "is-current" : ""}" data-idx="${i}">
+          <div class="eyebrow">Slide ${i + 1}</div>
+          <div style="font-weight:700;font-size:15px;">${title}</div>
+        </button>`;
+      })
+      .join("");
+    overviewGrid.querySelectorAll(".overview-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        overviewModal.classList.remove("is-open");
+        gridBtn.classList.remove("is-active");
+        renderSlide(Number(btn.dataset.idx));
+      });
+    });
+  }
+
+  function toggleNotes() {
+    const open = notesDrawer.classList.toggle("is-open");
+    notesBtn.classList.toggle("is-active", open);
+  }
+
+  function toggleGrid() {
+    const open = overviewModal.classList.toggle("is-open");
+    gridBtn.classList.toggle("is-active", open);
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    const next = cur === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    themeBtn.textContent = next === "dark" ? "Light" : "Dark";
+  }
+
+  prevBtn.addEventListener("click", () => renderSlide(index - 1));
+  nextBtn.addEventListener("click", () => renderSlide(index + 1));
+  notesBtn.addEventListener("click", toggleNotes);
+  gridBtn.addEventListener("click", toggleGrid);
+  themeBtn.addEventListener("click", toggleTheme);
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+      e.preventDefault();
+      renderSlide(index + 1);
+    } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+      e.preventDefault();
+      renderSlide(index - 1);
+    } else if (e.key === "Home") {
+      renderSlide(0);
+    } else if (e.key === "End") {
+      renderSlide(slides.length - 1);
+    } else if (e.key.toLowerCase() === "n") {
+      toggleNotes();
+    } else if (e.key.toLowerCase() === "g") {
+      toggleGrid();
+    } else if (e.key.toLowerCase() === "t") {
+      toggleTheme();
+    } else if (e.key === "Escape") {
+      overviewModal.classList.remove("is-open");
+      gridBtn.classList.remove("is-active");
+    }
+  });
+
+  const hashNum = parseInt(location.hash.replace("#", ""), 10);
+  renderSlide(Number.isFinite(hashNum) ? hashNum - 1 : 0);
+})();
+</script>
+</body>
+</html>

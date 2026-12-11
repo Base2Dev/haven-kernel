@@ -1,5 +1,8 @@
 # Haven Kernel
 
+**GitHub Repository (Public):** https://github.com/Base2Dev/haven-kernel  
+**Default Branch:** `dev-b/sched-smartclean` | **Full Technical Report:** [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md) | **Slides:** [presentation.html](presentation.html) / [haven-kernel-presentation.pptx](haven-kernel-presentation.pptx)
+
 **Haven Kernel** is a C11 POSIX systems shell, user-space preemptive CPU scheduler, OS-safe storage analyzer (**SmartClean**), reversible quarantine/undo filesystem layer, interactive `ncurses` TUI, and real-time HTTP + SSE Web Telemetry Dashboard.
 
 ---
@@ -34,7 +37,7 @@ Haven runs on a single-threaded, non-blocking `poll()` event loop that multiplex
 | Directory | Subsystem | Key Capabilities |
 | :--- | :--- | :--- |
 | `shell/` | POSIX Shell, Job Control & Event Bus | Pipelines, redirections, process groups (`setpgid`, `tcsetpgrp`), self-pipe `SIGCHLD`, background worker multiplexer (`bg_tasks.c`), JSON event bus (`/tmp/haven.sock`) |
-| `sched/` | User-Space Preemptive CPU Scheduler | `timerfd`-driven `SIGSTOP`/`SIGCONT` preemption, `/proc/<pid>/stat` CPU accounting, **Round Robin**, **Preemptive & Non-Preemptive Priority** (with starvation aging), **4-Level MLFQ** (with periodic priority boost), live `pause`/`resume`/`setprio`/`kill` |
+| `sched/` | User-Space Preemptive CPU Scheduler | `timerfd`-driven `SIGSTOP`/`SIGCONT` preemption, `/proc/<pid>/stat` CPU accounting, **Round Robin**, **Preemptive & Non-Preemptive Priority** (with starvation aging), **3-Level MLFQ** (`Q0..Q2` with periodic priority boost), live `pause`/`resume`/`setprio`/`kill` |
 | `clean/` | SmartClean Storage Analyzer | Staged `4 KB` prefix + full SHA-256 duplicate detection, temp/cache/zero-byte/stale classification, OS-critical path protection (`/boot`, `/etc`, `/usr`, `/lib`, `/proc`, `/sys`, `/var`, etc.), `/proc/*/fd` open-file & executable/package safety checks, `SAFE` / `CAUTION` / `SENSITIVE` / `BLOCKED` risk tiers |
 | `undo/` | Reversible Quarantine Engine | Atomic `rename()` + cross-filesystem fallback into `~/.haven/quarantine/`, durable `fsync` transaction log, batch `undo` / `redo`, collision-safe restoration, retention `purge` |
 | `tui/` | Interactive `ncurses` TUI | Live split-pane `Process queue` (`PID`, `NAME`, `PRI`, `STATE`, `CPU(ms)`, `WAIT(ms)`, `SW`), 30-second Gantt timeline, storage & quarantine status bar, scrollable output log, `F3` choice-based setup & showcase menus |
@@ -105,7 +108,7 @@ Open **http://127.0.0.1:8080** in your browser, then run `demo` inside Haven to 
 - `run [-p 0-99] <cmd> [args...]` — Launch a command under user-space scheduler control (lower number = higher priority).
 - `rr [quantum_ms]` — Switch live to **Round Robin** (default `100 ms`, range `10..5000 ms`).
 - `prio [--non-preemptive] [--no-aging]` — Switch live to **Priority** scheduling.
-- `mlfq [base_quantum_ms]` — Switch live to **4-Level MLFQ** (`Q0..Q3` with `1x, 2x, 4x, 8x` quanta and periodic starvation boost).
+- `mlfq [base_quantum_ms]` — Switch live to **3-Level MLFQ** (`Q0..Q2` with `1x, 2x, 4x` quanta and periodic `2000 ms` starvation boost).
 - `pause <pid>` / `resume <pid>` — Pause (`STOP`) or resume (`READY`) any scheduled job immediately.
 - `setprio <pid> <0-99>` — Change a scheduled job's priority live (rebuilds ready queue and preempts if needed).
 - `kill <pid>` — Terminate an active, queued, or paused job cleanly.
